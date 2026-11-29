@@ -290,15 +290,15 @@ Single library: `@noble/hashes/blake3`. Pure JS, works in Node, Deno and browser
 
 ```ts
 export function blake3Hex(data: Uint8Array): string; // 64 hex chars (sync, tiny inputs)
-export function blake3HexAsync(data: Uint8Array): Promise<string>; // 64 hex chars, 128 KiB slices
+export function blake3HexAsync(data: Uint8Array): Promise<string>; // 64 hex chars, 64 KiB slices
 export function blake3Keyed(key: Uint8Array, data: Uint8Array): Uint8Array; // 32 bytes raw
 export function blake3KeyedHex(key: Uint8Array, data: Uint8Array): string;
 export function hashPathHex(macKey: Uint8Array, normalizedPath: string): string;
 ```
 
-Whole-file hashes use `blake3HexAsync`, which feeds BLAKE3 in 128 KiB slices and yields a macrotask
-between later slices so large vault files never stall the UI thread (inputs up to 128 KiB hash with
-zero yields).
+Whole-file hashes use `blake3HexAsync`, which feeds BLAKE3 in 64 KiB slices and yields a macrotask
+before every slice when the input exceeds 64 KiB so large vault files never stall the UI thread
+(inputs up to 64 KiB hash with zero yields).
 
 **`path_hash`**: callers normalize first, then hash.
 

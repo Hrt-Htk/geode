@@ -149,14 +149,16 @@ async function moveNextToDestination(
   deps: RenameCarryDeps,
 ): Promise<void> {
   if (!await moveByRename(from, to, deps)) {
-    deps.suppressSelfWrite(to);
     const mtime = deps.state.getLocalFile(from)?.mtime ?? Date.now();
     await recordedWrite(
       deps.state,
       deps.keys,
       to,
       body,
-      () => writeVaultBinary(to, body, mtime, deps.vault),
+      () => {
+        deps.suppressSelfWrite(to);
+        return writeVaultBinary(to, body, mtime, deps.vault);
+      },
     );
     await dropOldName(from, to, deps);
   }
@@ -268,13 +270,15 @@ export async function dropOldSpelling(
   deps.suppressSelfWrite(from);
   await removeVaultPath(from, deps.vault);
   if (keep === null || await readVaultBinary(to, deps.vault) !== null) return;
-  deps.suppressSelfWrite(to);
   await recordedWrite(
     deps.state,
     deps.keys,
     to,
     keep,
-    () => writeVaultBinary(to, keep, Date.now(), deps.vault),
+    () => {
+      deps.suppressSelfWrite(to);
+      return writeVaultBinary(to, keep, Date.now(), deps.vault);
+    },
   );
 }
 

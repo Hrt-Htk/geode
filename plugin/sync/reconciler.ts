@@ -318,22 +318,39 @@ export class Reconciler {
     const mtimeMatch = md
       ? stat.mtime === local.mtime
       : (stat.size === local.size && stat.mtime === local.mtime);
-    if (mtimeMatch && !local.deleted) return;
+    if (mtimeMatch) return;
 
     const raw = toUint8Array(await this.vault.adapter.readBinary(normPath));
     const body = normalizeForHash(normPath, raw);
     const hash = await blake3HexAsync(body);
-    if (hash === local.plaintext_hash && !local.deleted) {
-      log.debug("reconciler mtime drift, content unchanged", {
-        path: normPath,
-        storedMtime: local.mtime,
-        diskMtime: stat.mtime,
-        mtimeDiff: stat.mtime - local.mtime,
-      });
-      this.state.upsertLocalFile({ ...local, mtime: stat.mtime });
+    if (hash === local.plaintext_hash) {
+      this.refreshMtimeIfUnchanged(normPath, local, stat.mtime);
       return;
     }
 
     ops.push({ kind: "modify", path: normPath });
+  }
+
+  private refreshMtimeIfUnchanged(
+    normPath: string,
+    snapshot: LocalFileRow,
+    diskMtime: number,
+  ): void {
+    const current = this.state.getLocalFile(normPath);
+    if (
+      !current ||
+      current.deleted ||
+      current.last_seen_version !== snapshot.last_seen_version ||
+      current.plaintext_hash !== snapshot.plaintext_hash
+    ) {
+      return;
+    }
+    log.debug("reconciler mtime drift, content unchanged", {
+      path: normPath,
+      storedMtime: current.mtime,
+      diskMtime,
+      mtimeDiff: diskMtime - current.mtime,
+    });
+    this.state.upsertLocalFile({ ...current, mtime: diskMtime });
   }
 }

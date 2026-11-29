@@ -53,7 +53,7 @@ Deno.test({
   },
 });
 
-const SLICE_BYTES = 128 * 1024;
+const SLICE_BYTES = 64 * 1024;
 
 function randomBytes(length: number): Uint8Array {
   const out = new Uint8Array(length);
@@ -80,37 +80,64 @@ Deno.test({
 });
 
 Deno.test({
-  name: "hash - blake3HexAsync yields a macrotask before resolving a 512 KiB input",
+  name: "hash - blake3HexAsync yields a macrotask before every slice when input > 64 KiB",
   async fn() {
-    const data = new Uint8Array(512 * 1024);
-    let macrotaskRan = false;
-    const timer = new Promise<void>((resolve) => {
-      setTimeout(() => {
-        macrotaskRan = true;
-        resolve();
-      }, 0);
-    });
-    const digest = await blake3HexAsync(data);
-    assertEquals(macrotaskRan, true);
-    assertEquals(digest, blake3Hex(data));
-    await timer;
+    for (const size of [SLICE_BYTES + 1, 512 * 1024]) {
+      const data = new Uint8Array(size);
+      const expected = blake3Hex(data);
+      const events: string[] = [];
+      const timers: Promise<void>[] = [];
+      const origSubarray = data.subarray.bind(data);
+      data.subarray = (...args: [number?, number?]) => {
+        const offset = args[0] ?? 0;
+        events.push(`slice:${offset}`);
+        if (offset === 0) {
+          timers.push(
+            new Promise<void>((resolve) => {
+              setTimeout(() => {
+                events.push("macrotask:between");
+                resolve();
+              }, 0);
+            }),
+          );
+        }
+        return origSubarray(...args);
+      };
+      timers.push(
+        new Promise<void>((resolve) => {
+          setTimeout(() => {
+            events.push("macrotask:before");
+            resolve();
+          }, 0);
+        }),
+      );
+      const digest = await blake3HexAsync(data);
+      await Promise.all(timers);
+      assertEquals(digest, expected);
+      assertEquals(events[0], "macrotask:before");
+      assertEquals(events[1], "slice:0");
+      assertEquals(events[2], "macrotask:between");
+      assertEquals(events[3], `slice:${SLICE_BYTES}`);
+    }
   },
 });
 
 Deno.test({
   name: "hash - blake3HexAsync does not yield for an input of at most one slice",
   async fn() {
-    const data = new Uint8Array(SLICE_BYTES);
-    let macrotaskRan = false;
-    const timer = new Promise<void>((resolve) => {
-      setTimeout(() => {
-        macrotaskRan = true;
-        resolve();
-      }, 0);
-    });
-    const digest = await blake3HexAsync(data);
-    assertEquals(macrotaskRan, false);
-    assertEquals(digest, blake3Hex(data));
-    await timer;
+    for (const size of [0, SLICE_BYTES]) {
+      const data = new Uint8Array(size);
+      let macrotaskRan = false;
+      const timer = new Promise<void>((resolve) => {
+        setTimeout(() => {
+          macrotaskRan = true;
+          resolve();
+        }, 0);
+      });
+      const digest = await blake3HexAsync(data);
+      assertEquals(macrotaskRan, false);
+      assertEquals(digest, blake3Hex(data));
+      await timer;
+    }
   },
 });

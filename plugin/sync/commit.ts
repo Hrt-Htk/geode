@@ -573,7 +573,6 @@ async function carryHeadEdit(
   const text = base && (mime === "text/markdown" || mime === "text/plain")
     ? mergeText(local, base.bytes, remote)
     : null;
-  deps.suppressSelfWrite?.(marker.renamedTo);
   if (text && "merged" in text) {
     // #59: a merged write is bytes the user did not type either: record it before writing.
     await recordedWrite(
@@ -581,11 +580,15 @@ async function carryHeadEdit(
       deps.keys,
       marker.renamedTo,
       text.merged,
-      () => writeVaultBinary(marker.renamedTo, text.merged, Date.now(), deps.vault),
+      () => {
+        deps.suppressSelfWrite?.(marker.renamedTo);
+        return writeVaultBinary(marker.renamedTo, text.merged, Date.now(), deps.vault);
+      },
     );
     log.info("carried an edit to the renamed file", { from: marker.path, to: marker.renamedTo });
     return true;
   }
+  deps.suppressSelfWrite?.(marker.renamedTo);
   await surfaceConflict(
     {
       path: marker.renamedTo,

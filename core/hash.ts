@@ -1,6 +1,6 @@
 import { blake3 } from "@noble/hashes/blake3";
 
-const HASH_SLICE_BYTES = 128 * 1024;
+const HASH_SLICE_BYTES = 64 * 1024;
 
 const yieldMacrotask = (): Promise<void> =>
   new Promise((resolve) => (typeof window === "undefined" ? self : window).setTimeout(resolve, 0));
@@ -15,8 +15,9 @@ export function blake3Hex(data: Uint8Array): string {
 
 export async function blake3HexAsync(data: Uint8Array): Promise<string> {
   const h = blake3.create();
+  const multiSlice = data.length > HASH_SLICE_BYTES;
   for (let offset = 0; offset < data.length; offset += HASH_SLICE_BYTES) {
-    if (offset > 0) await yieldMacrotask();
+    if (multiSlice) await yieldMacrotask();
     h.update(data.subarray(offset, Math.min(offset + HASH_SLICE_BYTES, data.length)));
   }
   return toHex(h.digest());
