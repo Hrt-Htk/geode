@@ -132,6 +132,7 @@ export async function launchObsidian(opts: {
   const child = spawn(obsidianBin, [
     `--remote-debugging-port=${debugPort}`,
     `--user-data-dir=${userDataDir}`,
+    "--ozone-platform=x11",
     ...opts.extraArgs ?? [],
     vaultDir,
   ], {
