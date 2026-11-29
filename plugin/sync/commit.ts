@@ -1,5 +1,5 @@
 import { detectMime, isMarkdownPath, normalizeForHash } from "../../core/normalize.ts";
-import { blake3Hex, hashPathHex } from "../../core/hash.ts";
+import { blake3HexAsync, hashPathHex } from "../../core/hash.ts";
 import { chunk } from "../../core/chunker.ts";
 import {
   decryptMetadata,
@@ -225,7 +225,7 @@ export async function commitFileBytes(
 ): Promise<boolean> {
   const { force, renamedFrom } = opts;
   const normalized = normalizeForHash(path, body);
-  const plaintextHash = blake3Hex(normalized);
+  const plaintextHash = await blake3HexAsync(normalized);
   const local = deps.state.getLocalFile(path);
   if (unchangedSinceLastCommit(force, local, plaintextHash)) {
     log.debug("commit skipped (content unchanged)", { path, plaintext_hash: plaintextHash });
@@ -370,7 +370,7 @@ async function followClosedRename(
 async function uploadChunks(normalized: Uint8Array, deps: CommitDeps): Promise<string[]> {
   const chunkHashes: string[] = [];
   for (const c of chunk(normalized)) {
-    const h = blake3Hex(c);
+    const h = await blake3HexAsync(c);
     chunkHashes.push(h);
     if (await deps.transport.headBlob(h)) continue;
     const enc = await encryptChunk(c, deps.keys, h);

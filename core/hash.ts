@@ -1,11 +1,25 @@
 import { blake3 } from "@noble/hashes/blake3";
 
+const HASH_SLICE_BYTES = 128 * 1024;
+
+const yieldMacrotask = (): Promise<void> =>
+  new Promise((resolve) => (typeof window === "undefined" ? self : window).setTimeout(resolve, 0));
+
 export function toHex(bytes: Uint8Array): string {
   return Array.from(bytes).map((b) => b.toString(16).padStart(2, "0")).join("");
 }
 
 export function blake3Hex(data: Uint8Array): string {
   return toHex(blake3(data));
+}
+
+export async function blake3HexAsync(data: Uint8Array): Promise<string> {
+  const h = blake3.create();
+  for (let offset = 0; offset < data.length; offset += HASH_SLICE_BYTES) {
+    if (offset > 0) await yieldMacrotask();
+    h.update(data.subarray(offset, Math.min(offset + HASH_SLICE_BYTES, data.length)));
+  }
+  return toHex(h.digest());
 }
 
 export function blake3Keyed(key: Uint8Array, data: Uint8Array): Uint8Array {

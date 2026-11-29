@@ -5,8 +5,6 @@
 // first. The appended row is plain content, never a rename link (hard rule 6).
 
 import { decryptMetadata, type VaultKeys } from "../../core/crypto.ts";
-import { blake3Hex } from "../../core/hash.ts";
-import { normalizeForHash } from "../../core/normalize.ts";
 import { b64decode, RENAME_MARKER, type VersionRecord } from "../../core/protocol.ts";
 import type { StateDB } from "../plumbing/state.ts";
 import type { ActivityRecord } from "./activity-log.ts";
@@ -18,8 +16,13 @@ import {
 } from "./commit.ts";
 import { reconstructVersion } from "./history-fetch.ts";
 import type { Transport } from "./transport.ts";
-import { recordedWrite } from "./vault-io.ts";
-import { readVaultBinary, writeVaultBinary } from "./vault-io.ts";
+import {
+  diskPlaintextHash,
+  plaintextHashOf,
+  readVaultBinary,
+  recordedWrite,
+  writeVaultBinary,
+} from "./vault-io.ts";
 
 export type RestoreOutcome = "restored" | "unchanged";
 
@@ -79,8 +82,8 @@ export async function restoreVersion(
   // Owner decision 8: a window opened before a rename must not write the file
   // back under its old name: the restore lands where the file is now.
   const target = await currentName(path, deps);
-  const restoredHash = blake3Hex(normalizeForHash(target, bytes));
-  if (await diskHash(target, deps) === restoredHash) return "unchanged";
+  const restoredHash = await plaintextHashOf(target, bytes);
+  if (await diskPlaintextHash(target, deps.vault) === restoredHash) return "unchanged";
   // A same-path commit starting mid-restore reads the pre-restore bytes, and
   // commitOp dedups ours silently: the ROW hash: not commitOp's boolean: decides
   // success, and a failed pass retries once.
@@ -105,11 +108,6 @@ export async function restoreVersion(
     }
   }
   throw new RestoreBusy(target);
-}
-
-async function diskHash(path: string, deps: RestoreDeps): Promise<string | null> {
-  const disk = await readVaultBinary(path, deps.vault);
-  return disk === null ? null : blake3Hex(normalizeForHash(path, disk));
 }
 
 /** No same-path commit may be running (commitOp would dedup it), and whatever the

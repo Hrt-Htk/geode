@@ -1,5 +1,5 @@
 import { isMarkdownPath, normalizeForHash } from "../../core/normalize.ts";
-import { blake3Hex } from "../../core/hash.ts";
+import { blake3HexAsync } from "../../core/hash.ts";
 import { mapWithConcurrency } from "../../core/concurrency.ts";
 import { RENAME_MARKER } from "../../core/protocol.ts";
 import { toUint8Array } from "../plumbing/bytes.ts";
@@ -322,7 +322,7 @@ export class Reconciler {
 
     const raw = toUint8Array(await this.vault.adapter.readBinary(normPath));
     const body = normalizeForHash(normPath, raw);
-    const hash = blake3Hex(body);
+    const hash = await blake3HexAsync(body);
     if (hash === local.plaintext_hash && !local.deleted) {
       log.debug("reconciler mtime drift, content unchanged", {
         path: normPath,

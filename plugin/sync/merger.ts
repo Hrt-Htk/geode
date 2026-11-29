@@ -1,12 +1,12 @@
 import { diff3Merge } from "node-diff3";
 import { b64decode, type FileMeta, ServerVersion, VersionRecord } from "../../core/protocol.ts";
 import { decryptMetadata, VaultKeys } from "../../core/crypto.ts";
-import { blake3Hex } from "../../core/hash.ts";
+import { blake3HexAsync } from "../../core/hash.ts";
 import { normalizeForHash, normalizeMarkdownLineEndings, stripBOM } from "../../core/normalize.ts";
 import { reassemble } from "../../core/reassemble.ts";
 import { log } from "../plumbing/log.ts";
 import { StateDB } from "../plumbing/state.ts";
-import { recordedWrite } from "./vault-io.ts";
+import { plaintextHashOf, recordedWrite } from "./vault-io.ts";
 import { Transport } from "./transport.ts";
 import { conflictDeviceLabel, conflictDeviceName, generateConflictPath } from "./conflicts.ts";
 import type { ActivityRecord } from "./activity-log.ts";
@@ -113,7 +113,7 @@ async function merge(input: MergeInput, deps: MergeDeps): Promise<MergeOutcome> 
     };
   }
 
-  const Lhash = blake3Hex(local);
+  const Lhash = await blake3HexAsync(local);
   if (Lhash === Rmeta.plaintext_hash) {
     return { kind: "no_op" };
   }
@@ -227,7 +227,7 @@ export async function surfaceConflict(
   }
   // #59: both writes are bytes the user did not type, so each is recorded before it starts.
   // The sibling first: a crash between the two must never lose the local content.
-  const serverHash = blake3Hex(normalizeForHash(input.path, input.serverContent));
+  const serverHash = await plaintextHashOf(input.path, input.serverContent);
   await recordedWrite(
     deps.state,
     deps.keys,
@@ -281,7 +281,7 @@ export async function orchestrateMerge(
         () => deps.vault.adapter.writeBinary(input.path, outcome.merged),
         input.pathHash,
       );
-      const mergedHash = blake3Hex(outcome.merged);
+      const mergedHash = await blake3HexAsync(outcome.merged);
       deps.recordActivity?.({
         path: input.path,
         kind: "merge",
@@ -339,7 +339,7 @@ export async function orchestrateMerge(
           path_hash: input.pathHash,
           size: input.local.length,
           mtime: Date.now(),
-          plaintext_hash: blake3Hex(input.local),
+          plaintext_hash: await blake3HexAsync(input.local),
           last_seen_version: input.serverVersion.version,
           chunk_hashes: input.serverVersion.chunk_hashes,
         });

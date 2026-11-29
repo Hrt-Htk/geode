@@ -1,4 +1,4 @@
-import { blake3Hex, blake3Keyed, blake3KeyedHex } from "../../../core/hash.ts";
+import { blake3Hex, blake3HexAsync, blake3Keyed, blake3KeyedHex } from "../../../core/hash.ts";
 import { assertEquals, assertNotEquals } from "@std/assert";
 
 Deno.test({
@@ -50,5 +50,67 @@ Deno.test({
     const key = new Uint8Array(32).fill(0x42);
     const result = blake3Keyed(key, data);
     assertEquals(result.length, 32);
+  },
+});
+
+const SLICE_BYTES = 128 * 1024;
+
+function randomBytes(length: number): Uint8Array {
+  const out = new Uint8Array(length);
+  for (let i = 0; i < length; i += 65536) {
+    crypto.getRandomValues(out.subarray(i, Math.min(i + 65536, length)));
+  }
+  return out;
+}
+
+Deno.test({
+  name: "hash - blake3HexAsync equals blake3Hex across slice boundaries",
+  async fn() {
+    const cases = [
+      new Uint8Array(0),
+      new Uint8Array([0x61]),
+      new Uint8Array(SLICE_BYTES).fill(0x5a),
+      new Uint8Array(SLICE_BYTES + 1).fill(0x3c),
+      randomBytes(512 * 1024 + 13),
+    ];
+    for (const data of cases) {
+      assertEquals(await blake3HexAsync(data), blake3Hex(data));
+    }
+  },
+});
+
+Deno.test({
+  name: "hash - blake3HexAsync yields a macrotask before resolving a 512 KiB input",
+  async fn() {
+    const data = new Uint8Array(512 * 1024);
+    let macrotaskRan = false;
+    const timer = new Promise<void>((resolve) => {
+      setTimeout(() => {
+        macrotaskRan = true;
+        resolve();
+      }, 0);
+    });
+    const digest = await blake3HexAsync(data);
+    assertEquals(macrotaskRan, true);
+    assertEquals(digest, blake3Hex(data));
+    await timer;
+  },
+});
+
+Deno.test({
+  name: "hash - blake3HexAsync does not yield for an input of at most one slice",
+  async fn() {
+    const data = new Uint8Array(SLICE_BYTES);
+    let macrotaskRan = false;
+    const timer = new Promise<void>((resolve) => {
+      setTimeout(() => {
+        macrotaskRan = true;
+        resolve();
+      }, 0);
+    });
+    const digest = await blake3HexAsync(data);
+    assertEquals(macrotaskRan, false);
+    assertEquals(digest, blake3Hex(data));
+    await timer;
   },
 });

@@ -3,7 +3,7 @@
 // reason to change: the adapter/index API) has its own module.
 
 import type { VaultKeys } from "../../core/crypto.ts";
-import { blake3Hex, hashPathHex } from "../../core/hash.ts";
+import { blake3HexAsync, hashPathHex } from "../../core/hash.ts";
 import { normalizeForHash } from "../../core/normalize.ts";
 import { toUint8Array } from "../plumbing/bytes.ts";
 import { log } from "../plumbing/log.ts";
@@ -57,7 +57,7 @@ export async function recordedWrite(
   const entry: InFlightWrite = {
     path,
     path_hash: pathHash,
-    expected_plaintext_hash: blake3Hex(normalizeForHash(path, bytes)),
+    expected_plaintext_hash: await plaintextHashOf(path, bytes),
     expected_size: bytes.length,
   };
   await state.beginWrite(entry);
@@ -162,8 +162,8 @@ export async function readVaultBinary(
 
 /** A file's content identity, exactly as the rows, commit and merge compare it: markdown
  * line endings and BOM normalized under its own path, everything else raw. */
-export function plaintextHashOf(path: string, bytes: Uint8Array): string {
-  return blake3Hex(normalizeForHash(path, bytes));
+export async function plaintextHashOf(path: string, bytes: Uint8Array): Promise<string> {
+  return await blake3HexAsync(normalizeForHash(path, bytes));
 }
 
 export async function diskPlaintextHash(
@@ -171,7 +171,7 @@ export async function diskPlaintextHash(
   vault: { adapter: { readBinary?: (path: string) => Promise<Uint8Array> } },
 ): Promise<string | null> {
   const raw = await readVaultBinary(path, vault);
-  return raw === null ? null : plaintextHashOf(path, raw);
+  return raw === null ? null : await plaintextHashOf(path, raw);
 }
 
 /** `diskPlaintextHash`, but a positively absent file costs a stat instead of a

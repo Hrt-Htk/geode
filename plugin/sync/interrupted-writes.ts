@@ -6,12 +6,10 @@
 
 import { b64decode, headToServerVersion, type VersionRecord } from "../../core/protocol.ts";
 import { decryptChunk, decryptMetadata, VaultKeys } from "../../core/crypto.ts";
-import { blake3Hex } from "../../core/hash.ts";
-import { normalizeForHash } from "../../core/normalize.ts";
 import { type InFlightWrite, StateDB } from "../plumbing/state.ts";
 import { formatError, log } from "../plumbing/log.ts";
 import { type ApplyDeps, applyVersion } from "./apply.ts";
-import { readVaultBinary, removeVaultPath } from "./vault-io.ts";
+import { plaintextHashOf, readVaultBinary, removeVaultPath } from "./vault-io.ts";
 
 export interface InterruptedWriteDeps {
   state: StateDB;
@@ -76,7 +74,7 @@ async function resolveOne(entry: InFlightWrite, deps: InterruptedWriteDeps): Pro
     if (await isAbsent(entry.path, deps)) return false;
     throw new Error("the recorded file could not be read");
   }
-  const diskHash = diskIdentity(entry.path, disk);
+  const diskHash = await plaintextHashOf(entry.path, disk);
   if (diskHash === deps.state.getLocalFile(entry.path)?.plaintext_hash) return false;
   if (diskHash === entry.expected_plaintext_hash) return false; // the write completed
   const head = await deps.chainHead(entry.path_hash);
@@ -140,9 +138,6 @@ async function isAbsent(path: string, deps: InterruptedWriteDeps): Promise<boole
   if (typeof exists !== "function") return false;
   return await exists.call(deps.apply.vault.adapter, path).catch(() => false) === false;
 }
-
-const diskIdentity = (path: string, bytes: Uint8Array): string =>
-  blake3Hex(normalizeForHash(path, bytes));
 
 /** A torn write leaves the first bytes of what it meant to write, never more. */
 function isPrefix(bytes: Uint8Array, prefix: Uint8Array): boolean {
