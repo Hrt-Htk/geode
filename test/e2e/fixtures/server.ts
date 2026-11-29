@@ -1,4 +1,5 @@
 import { type ChildProcessByStdio, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:net";
@@ -42,6 +43,8 @@ export type E2EServer = {
 export async function startServer(opts?: {
   denoBin?: string;
   adminToken?: string;
+  /** Pass GEODE_ADMIN_TOKEN as sha256:<hex> to the server while keeping plain adminToken for callers. */
+  hashAdminToken?: boolean;
   timeoutMs?: number;
   port?: number;
   advertiseHost?: string;
@@ -58,12 +61,15 @@ export async function startServer(opts?: {
 
   const denoBin = opts?.denoBin ?? DEFAULT_DENO_BIN;
   const adminToken = opts?.adminToken ?? DEFAULT_ADMIN_TOKEN;
+  const serverAdminToken = opts?.hashAdminToken
+    ? `sha256:${createHash("sha256").update(adminToken).digest("hex")}`
+    : adminToken;
   const timeoutMs = opts?.timeoutMs ?? 30_000;
   const ownsDataDir = !opts?.dataDir;
   const dataDir = opts?.dataDir ?? (await mkdtemp(path.join(tmpdir(), "geode-e2e-server-")));
   const port = opts?.port ?? await getFreePort();
   const url = `http://${opts?.advertiseHost ?? "127.0.0.1"}:${port}`;
-  let child = spawnServer(denoBin, dataDir, port, adminToken, opts?.env);
+  let child = spawnServer(denoBin, dataDir, port, serverAdminToken, opts?.env);
   let running = true;
 
   try {
@@ -91,7 +97,7 @@ export async function startServer(opts?: {
         if (running) {
           await stopChild(child);
         }
-        child = spawnServer(denoBin, dataDir, port, adminToken, opts?.env);
+        child = spawnServer(denoBin, dataDir, port, serverAdminToken, opts?.env);
         running = true;
         await waitForHttpReady(url, timeoutMs, child, port);
       },

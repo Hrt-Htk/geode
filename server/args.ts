@@ -12,8 +12,18 @@ export interface ServerArgs {
 export type ParsedArgs = { ok: true; args: ServerArgs } | { ok: false; message: string };
 
 const FLAGS = new Set(["--data-dir", "--port", "--host"]);
+const HASHED_ADMIN_TOKEN_RE = /^sha256:[0-9a-f]{64}$/;
 
 export function parseArgs(argv: string[], adminToken: string | null): ParsedArgs {
+  if (
+    adminToken !== null && adminToken.startsWith("sha256:") &&
+    !HASHED_ADMIN_TOKEN_RE.test(adminToken)
+  ) {
+    return {
+      ok: false,
+      message: "invalid GEODE_ADMIN_TOKEN: sha256: value must be 64 lowercase hex chars",
+    };
+  }
   const args: ServerArgs = { dataDir: "./data", port: 8080, host: "0.0.0.0", adminToken };
   for (let i = 0; i < argv.length; i++) {
     const flag = argv[i];

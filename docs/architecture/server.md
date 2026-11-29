@@ -33,7 +33,9 @@ Flags: `--data-dir` (default `./data`), `--port` (8080), `--host` (default `0.0.
 `server/args.ts`. Any other argument is **refused** with exit 64: silently skipping one used to start
 the server with no admin credential, a flag without a value with the default port. The admin token is
 env-only (`GEODE_ADMIN_TOKEN`) and `--admin-token` fails with a message that names the variable, because
-argv is world-readable in `/proc/<pid>/cmdline` (#680 L-4); a missing token logs a startup warning. Env
+argv is world-readable in `/proc/<pid>/cmdline` (#680 L-4); a missing token logs a startup warning.
+`GEODE_ADMIN_TOKEN` accepts either a plain token or `sha256:<64 lowercase hex>` (#36); a value
+starting with `sha256:` that does not carry 64 lowercase hex chars refuses to start with exit 64. Env
 knobs: `GEODE_ADMIN_TOKEN`,
 `GEODE_TRASH_RETENTION_DAYS`, `GEODE_COMPACT_FLOOR_DAYS`, `GEODE_COMPACT_THROTTLE_MS`,
 `GEODE_MIN_PLUGIN_VERSION`, `GEODE_VAULT_MAX_BYTES`, `GEODE_TRUST_PROXY` (the last two in the compose
@@ -523,7 +525,7 @@ boxes would not see each other live.
 | File | Responsibility |
 | --- | --- |
 | `main.ts` | startup: DB open, startup purge + re-key blob recovery, HTTP/WS dispatch |
-| `args.ts` | argv parsing: the three flags, and a refusal (exit 64) for anything else |
+| `args.ts` | argv parsing: the three flags, `GEODE_ADMIN_TOKEN` `sha256:` format validation, and a refusal (exit 64) for anything else |
 | `db.ts` | open + migrate, prepared query helpers (`insertVersion`, `getHeadsAfter`, `getVersionChain`, `getReplaySince`, …) |
 | `routes.ts` | vault data routes + the route table |
 | `blob-routes.ts` | authenticated `HEAD`/`GET`/`POST /blobs/:hash` |
@@ -534,7 +536,7 @@ boxes would not see each other live.
 | `ws-receive.ts` | the per-connection receive queue: buffering, the overflow close, `recv()` |
 | `env.ts` | `envNum`, the guarded integer env read shared by the knobs |
 | `ws-types.ts` | hub types, `rowToVersion`, buffer/queue limits |
-| `auth.ts` | token lookup (one `devices`-`vaults` join per request, no cache), admin token compare, bearer/subprotocol parsing |
+| `auth.ts` | token lookup (one `devices`-`vaults` join per request, no cache), admin token compare (plain or `sha256:<hex>`), bearer/subprotocol parsing |
 | `http-helpers.ts` | `requireDevice`, `adminGate` (ours or a dedicated header), `withCors` + the header allowlist, JSON responses, client IP, capped body/JSON readers |
 | `rate-limit.ts` | admin-token failure window (5 failures / 15 min per IP) |
 | `kdf-bounds.ts` | the Argon2 band a client may install (ops 1 to 10, mem 8 MiB to 1 GiB) |
@@ -558,9 +560,15 @@ boxes would not see each other live.
   route and for the WS subprotocol.
 - **Admin token**: one secret, read only from `GEODE_ADMIN_TOKEN` (#680 L-4 removed the dev flag: a
   command-line value is world-readable in `/proc/<pid>/cmdline`, and the unit feeds it from a 600
-  root:root `EnvironmentFile` instead). It is required to create vaults and devices, to
-  revoke another device, to purge all trash, to purge any trash row **inside** the retention floor
-  (#677), and to rotate the token. It is never persisted.
+  root:root `EnvironmentFile` instead). It accepts either `sha256:<64 lowercase hex>` (default for
+  new installs, #36) or a plain token (accepted for existing servers), checked at startup (`args.ts`);
+  a value starting with `sha256:` that is not 64 lowercase hex chars exits 64 so a typo never
+  silently disables admin access. In the hashed form `validateAdminToken` (`server/auth.ts`) hashes
+  the presented token with SHA-256 (`@noble/hashes/sha2`) and compares in constant time against the
+  64-hex digest; in the plain form it compares in constant time. The plugin and wire format still send
+  the plain token. It is required to create vaults and devices, to revoke another device, to purge
+  all trash, to purge any trash row **inside** the retention floor (#677), and to rotate the token.
+  With the hashed form `.env` holds only `sha256:<hash>`, so the plain token cannot be shown again.
 - **Re-key auth key**: derived from the vault's content key (`deriveAuthKey`), sent as
   `x-geode-auth-key`. The server stores only its hash (`vaults.auth_hash`).
 - **First-write gates** (`PUT /vaults/:vaultId/auth` while `auth_hash` is NULL, and
@@ -757,12 +765,14 @@ The server is configured by the compose directory: `.env` next to `compose.yaml`
 rewrites that file, so a value put there stays.
 
 **Admin token**: `GEODE_ADMIN_TOKEN` in that `.env`, required by compose, which refuses to start
-without it. It is never in the image: the image is public and `docker inspect` shows a container's
-environment. Keep `.env` root-owned and 0600: it holds the whole token, and no narrower record exists
-(#680 N-8). Treat the token as root (§8).
+without it. New installs store `sha256:<64 lowercase hex>` (#36) and existing installs may keep a
+plain token or switch once: the image is public and `docker inspect` shows a container's environment,
+so the hashed form keeps the secret out of `.env` and `docker inspect`. Still keep `.env`
+root-owned and 0600 (#680 N-8). Treat the token as root (§8).
 
-**Rotating it**: put the new value in `.env`, then `docker compose up -d`. Compose recreates the
-container with the new environment, the old token stops working, and device tokens are untouched.
+**Rotating it**: put the new value (`sha256:<hash>` or a plain token) in `.env`, then
+`docker compose up -d`. Compose recreates the container with the new environment, the old token
+stops working, and device tokens are untouched.
 
 **Other env knobs** go in the same `.env`, followed by `docker compose up -d`: the storage cap (§4),
 `GEODE_TRUST_PROXY` (§8), the retention and compaction knobs (§1). A knob also has to be in the
@@ -813,7 +823,7 @@ Docker: no clone, no build.
   directory. No curl in the image, so the healthcheck
   is `deno eval`.
 - **The admin token** is `GEODE_ADMIN_TOKEN` in `.env`, required by compose and read from the
-  environment as in §10 until #36 hashes it.
+  environment as in §10 (`sha256:<hash>` on new installs, plain also accepted, #36).
 
 ### Host update job (#43)
 
@@ -957,7 +967,8 @@ answer for a host service bound to `0.0.0.0`, filtered only by the host's firewa
 block that (still open in #39).
 
 **Gate.** `scripts/docker-smoke.ts` builds the image and drives `compose.yaml` end to end: `/version`,
-an admin request, uid 1993 on the read-only rootfs, the disk-usage route against the host's `statvfs`
+an admin request (with `GEODE_ADMIN_TOKEN=sha256:...` on the container and the plain token on the
+request), uid 1993 on the read-only rootfs, the disk-usage route against the host's `statvfs`
 (the arm64 check), data across a recreate, `docker stop`, a two-minute WebSocket through Caddy, Caddy's
 log without any credential header, the healthcheck, the rate-limit buckets of both fronts, and no route
 out. `scripts/host-update-test.ts` drives `geode-update.sh` against a throwaway registry: nothing new,

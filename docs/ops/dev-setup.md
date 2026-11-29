@@ -195,7 +195,8 @@ records the applied version in `_meta.schema_version`. Forward only: never edit 
 Nothing secret is committed. A dev setup has:
 
 - an admin token: `GEODE_ADMIN_TOKEN` (env only, never a command-line flag: argv is world-readable in
-  `/proc/<pid>/cmdline`). It gates
+  `/proc/<pid>/cmdline`). It accepts `sha256:<64 lowercase hex>` (default for new server installs)
+  or a plain token (`dev`, E2E). It gates
   provisioning (`POST /vaults`, `POST /vaults/:id/devices`), the admin routes (`GET /vaults`,
   `GET /vaults/:id/devices`, `POST /vaults/:id/trash/purge-all`) and every device revoke
   (`DELETE /vaults/:id/devices/:deviceId`). It also purges a trash row inside the server's retention
