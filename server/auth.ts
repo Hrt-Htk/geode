@@ -1,6 +1,10 @@
 import type { Database } from "@db/sqlite";
+import { sha256 } from "@noble/hashes/sha2";
+import { toHex } from "../core/hash.ts";
 
 export type DeviceInfo = { device_id: string; vault_id: string };
+
+const encoder = new TextEncoder();
 
 /** No cache: a revoked device must fail on its next request, and a cache hit cost the same
  * primary-key read this join does. */
@@ -19,8 +23,8 @@ export function validateToken(db: Database, token: string): DeviceInfo | null {
 }
 
 function constantTimeEqual(a: string, b: string): boolean {
-  const aBuf = new TextEncoder().encode(a);
-  const bBuf = new TextEncoder().encode(b);
+  const aBuf = encoder.encode(a);
+  const bBuf = encoder.encode(b);
   if (aBuf.length !== bBuf.length) return false;
   let diff = 0;
   for (let i = 0; i < aBuf.length; i++) {
@@ -31,6 +35,10 @@ function constantTimeEqual(a: string, b: string): boolean {
 
 export function validateAdminToken(token: string, expected: string | null): boolean {
   if (!expected) return false;
+  if (expected.startsWith("sha256:")) {
+    const digestHex = toHex(sha256(encoder.encode(token)));
+    return constantTimeEqual(digestHex, expected.slice(7));
+  }
   return constantTimeEqual(token, expected);
 }
 

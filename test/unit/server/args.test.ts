@@ -77,3 +77,49 @@ Deno.test({
     }
   },
 });
+
+Deno.test("args - GEODE_ADMIN_TOKEN accepts sha256:<64 lowercase hex> and refuses malformed sha256:", () => {
+  const validHash = "sha256:" + "a".repeat(64);
+  assertEquals(parseArgs([], validHash), {
+    ok: true,
+    args: { dataDir: "./data", port: 8080, host: "0.0.0.0", adminToken: validHash },
+  });
+  for (
+    const bad of [
+      "sha256:",
+      "sha256:abc",
+      "sha256:" + "a".repeat(63),
+      "sha256:" + "a".repeat(65),
+      "sha256:" + "A".repeat(64),
+      "sha256:" + "g".repeat(64),
+    ]
+  ) {
+    assertStringIncludes(message(parseArgs([], bad)), "GEODE_ADMIN_TOKEN", bad);
+  }
+});
+
+Deno.test({
+  name: "args - the server process exits 64 on malformed sha256: GEODE_ADMIN_TOKEN",
+  async fn() {
+    const entry = new URL("../../../server/main.ts", import.meta.url).pathname;
+    const dataDir = Deno.makeTempDirSync();
+    try {
+      const child = new Deno.Command(Deno.execPath(), {
+        args: ["run", "--allow-all", entry, "--data-dir", dataDir],
+        env: { GEODE_ADMIN_TOKEN: "sha256:not-a-valid-hash" },
+        stdout: "piped",
+        stderr: "piped",
+      }).spawn();
+      const timer = setTimeout(() => child.kill("SIGKILL"), 15_000);
+      try {
+        const out = await child.output();
+        assertEquals(out.code, 64, "malformed sha256: admin token must refuse to start");
+        assertStringIncludes(new TextDecoder().decode(out.stderr), "GEODE_ADMIN_TOKEN");
+      } finally {
+        clearTimeout(timer);
+      }
+    } finally {
+      Deno.removeSync(dataDir, { recursive: true });
+    }
+  },
+});

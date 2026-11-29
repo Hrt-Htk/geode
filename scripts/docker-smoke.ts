@@ -10,6 +10,8 @@
 // and the routes out. Each run uses its own project, image and temp dir, and removes all
 // of them.
 
+import { sha256 } from "@noble/hashes/sha2";
+import { toHex } from "../core/hash.ts";
 import { PROTOCOL_VERSION } from "../core/protocol.ts";
 import { chain, chownTree, exec, freePort, sh, waitFor } from "./docker-helpers.ts";
 
@@ -58,7 +60,8 @@ const composeBase = [
   "--project-directory",
   dir,
 ];
-const token = { GEODE_ADMIN_TOKEN: ADMIN };
+const ADMIN_HASH = `sha256:${toHex(sha256(new TextEncoder().encode(ADMIN)))}`;
+const token = { GEODE_ADMIN_TOKEN: ADMIN_HASH };
 
 // There is no default compose profile, so each front needs its name in the environment.
 // GEODE_TRUST_PROXY=1 because the front is a proxy in another container (.env.docker.example).

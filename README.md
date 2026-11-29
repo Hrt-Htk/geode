@@ -85,7 +85,7 @@ flowchart TD
 - Change the passphrase at any time. Geode estimates the run first, and resumes it if it is
   interrupted.
 - Choose the encryption strength per vault, from the wizard or later in settings.
-- Rotate the admin token by changing it in the server's `.env`, rename or leave the vault, and
+- Rotate the admin token in the server's `.env`, rename or leave the vault, and
   change the server address.
 - Self-hosted: a VPS or a computer at home, with Tailscale for access from outside.
 - No telemetry.
@@ -102,7 +102,8 @@ Every other screen, and the command that reshoots them all: [`docs/screenshots/R
   smallest VPS plan is enough.
 - Obsidian 1.8.7 or newer on each device. Geode is tested on desktop (Windows, macOS, Linux) and on
   Android. iOS is not tested yet.
-- The admin token you set in the server's `.env`. You need it to add devices.
+- The admin token you saved when setting up the server (`.env` holds its hash). You need it to
+  add devices.
 
 Use one sync tool per vault. Don't sync a Geode vault with iCloud or Google Drive at the same time.
 
@@ -129,13 +130,21 @@ installs, put `ghcr.io/hrt-htk/geode:beta` in its place.
    curl -fsSL https://raw.githubusercontent.com/Hrt-Htk/geode/main/.env.docker.example -o .env
    ```
 
-3. Open `.env` and fill in two things: the `GEODE_ADMIN_TOKEN` value, and the VPS block below it
-   (uncomment `COMPOSE_PROFILES=https` and `GEODE_TRUST_PROXY`, set `GEODE_DOMAIN`). Generate the
-   token with:
+3. Generate an admin token and write its `sha256:` hash to `.env`. This prints the plain token
+   once so you can save it in a password manager; it is not stored on the server and cannot be
+   shown again:
 
-   ```bash
-   openssl rand -base64 36 | tr -d '\n/+=' | cut -c1-40
+   ```sh
+   t=$(openssl rand -base64 36 | tr -d '\n/+=' | cut -c1-40) && \
+     printf 'Save this admin token now (not stored on server):\n%s\n' "$t" && \
+     h=$(printf '%s' "$t" | sha256sum | cut -d' ' -f1) && \
+     unset t && \
+     sed "s/^GEODE_ADMIN_TOKEN=.*/GEODE_ADMIN_TOKEN=sha256:$h/" .env > .env.tmp && \
+     mv .env.tmp .env && chmod 600 .env && unset h
    ```
+
+   Then open `.env` and fill in the VPS block (uncomment `COMPOSE_PROFILES=https` and
+   `GEODE_TRUST_PROXY=1`, set `GEODE_DOMAIN`).
 
 4. Create the data folder for the container's user, then start Geode. It is 0700 because the
    database holds device tokens:
@@ -154,7 +163,7 @@ installs, put `ghcr.io/hrt-htk/geode:beta` in its place.
    your vault instead.
 
    ```bash
-   curl -s -H "Authorization: Bearer <the token from .env>" \
+   curl -s -H "Authorization: Bearer <your saved admin token>" \
      https://geode.example.com/vaults
    ```
 
@@ -186,9 +195,10 @@ use the domain setup with HTTPS.
 Geode used to install as a systemd service, and that path is gone. To move the same server to
 Docker:
 
-1. Do steps 2 and 3 above, with your existing admin token as `GEODE_ADMIN_TOKEN`: it is in
-   `/etc/geode/geode.env`. If the old script set up Caddy for your domain, keep it and use the own
-   proxy block in `.env` (`COMPOSE_PROFILES=forward`, `GEODE_PUBLISH=127.0.0.1:8080`,
+1. Do step 2 above, then copy your existing `GEODE_ADMIN_TOKEN` from `/etc/geode/geode.env`
+   into `.env` (either the plain token as-is, or hashed as `sha256:<hash>` per
+   [Admin token](#admin-token)). If the old script set up Caddy for your domain, keep it and use
+   the own proxy block in `.env` (`COMPOSE_PROFILES=forward`, `GEODE_PUBLISH=127.0.0.1:8080`,
    `GEODE_TRUST_PROXY=1`): that Caddy already forwards to `127.0.0.1:8080`. Without a domain, use
    the home block.
 
@@ -305,7 +315,9 @@ directory:
 docker compose pull && docker compose up -d
 ```
 
-Either way your data and admin token stay, and Caddy keeps serving. A new image only exists when a
+Either way your data and admin token stay (both plain and `sha256:` values in `.env` keep
+working; see [Admin token](#admin-token) to switch an older install to the hashed form), and Caddy
+keeps serving. A new image only exists when a
 release is cut, and `/version` reports the one that is running. The tag in `compose.yaml` decides
 which releases you get: `latest` moves on final releases promoted to the community directory,
 `beta` moves on every release (betas and finals, so `:beta` reaches the final too).
@@ -361,7 +373,7 @@ Then check what the server serves. `[]` is correct when the backup held no vault
 the vaults the backup contained:
 
 ```bash
-curl -s -H "Authorization: Bearer <the token from .env>" \
+curl -s -H "Authorization: Bearer <your saved admin token>" \
   https://geode.example.com/vaults
 ```
 
@@ -372,10 +384,22 @@ Try a restore at least once so you know the backup works. Full procedure:
 
 The admin token lets you add devices and manage the server. Keep it private, like a password.
 
-- Where it is: `GEODE_ADMIN_TOKEN` in the `.env` next to `compose.yaml`. That file holds the whole
-  token, so keep it private (`chmod 600 .env`), and copy the token from there when the setup wizard
-  asks for it.
-- Rotate it: put a new value in `.env`, then `docker compose up -d`. The old token stops working.
+- Two forms in `GEODE_ADMIN_TOKEN` (in the `.env` next to `compose.yaml`): `sha256:<64 hex>`
+  (default for new installs) or a plain token (accepted for existing servers). In the hashed form,
+  the server hashes incoming tokens with SHA-256 and compares them in constant time, so `.env` and
+  `docker inspect` never hold the secret. Because only the hash is kept on the server, the token
+  cannot be shown again: keep it in a password manager, and if you lose it, set a new one (existing
+  devices keep working). Still keep `.env` private (`chmod 600 .env`).
+- Optional one-time switch from a plain token to the hashed form on an existing server:
+  1. Save your current token from `.env` in a password manager.
+  2. Hash it:
+     ```sh
+     sed -n 's/^GEODE_ADMIN_TOKEN=//p' .env | tr -d '\n' | sha256sum
+     ```
+  3. Replace the `GEODE_ADMIN_TOKEN=...` line in `.env` with `GEODE_ADMIN_TOKEN=sha256:<hash>`.
+  4. Apply it: `docker compose up -d`.
+- Rotate it: generate a new token and write its `sha256:<hash>` into `.env` (using the install
+  command above, or set a plain token), then `docker compose up -d`. The old token stops working.
   Existing devices keep syncing; use the new token to join devices and for admin actions.
 
 ## Lost or stolen device
@@ -408,8 +432,8 @@ goes with the directory. The image stays on disk until you remove it:
 
 | Problem | What to do |
 |---------|------------|
-| Can't reach the server | `docker compose ps` shows what runs and `docker compose logs geode` what the server says. Then query it: `curl -v https://geode.example.com/version` (home server: `curl -v http://192.168.1.20:8080/version`). It answers with JSON that includes the server version. If it does, check that an admin request works: `curl -s -H "Authorization: Bearer <the token from .env>" https://geode.example.com/vaults` answers `[]` or your vaults. |
-| "That admin token isn't valid" | Copy it again from `GEODE_ADMIN_TOKEN` in `.env` and paste it exactly. |
+| Can't reach the server | `docker compose ps` shows what runs and `docker compose logs geode` what the server says. Then query it: `curl -v https://geode.example.com/version` (home server: `curl -v http://192.168.1.20:8080/version`). It answers with JSON that includes the server version. If it does, check that an admin request works: `curl -s -H "Authorization: Bearer <your saved admin token>" https://geode.example.com/vaults` answers `[]` or your vaults. |
+| "That admin token isn't valid" | Paste the plain admin token you saved, not the `sha256:...` hash from `.env`. On a plain-token install, copy `GEODE_ADMIN_TOKEN` from `.env` exactly; if lost, set a new one (see [Admin token](#admin-token)). |
 | Wrong passphrase when joining | Geode rejects it right away. Passphrases are case sensitive. |
 | Notes don't appear after joining | Give the first sync a moment. If nothing arrives, run **Resync from scratch** from the command palette. |
 | Replay loops or repeated conflicts after copying a vault | Two devices share one identity. See [Add another device](#add-another-device). |
