@@ -324,6 +324,11 @@ console.log(JSON.stringify({ schema: schema.value, probe_table: table.n, migrate
       "COPY 018_host_update_probe.sql /app/db/migrations/\n" +
       runScript("migrate-and-fail.ts"),
   );
+  // A release that migrates and starts cleanly: must leave no plain copy behind.
+  await variant(
+    "migrated",
+    marker("migrated") + "COPY 018_host_update_probe.sql /app/db/migrations/\n",
+  );
   // The same, then it points the database and the #45 copy at a host path: the restore
   // must run without following them.
   await Deno.writeTextFile(
@@ -612,6 +617,9 @@ console.log(JSON.stringify({ schema: schema.value, probe_table: table.n, migrate
   eq(`${probe.probe_table}`, "0", "the migration's table is gone");
   eq(`${(await admin("/vaults") as Array<{ id: string }>).length}`, `${vaultsBefore}`, "vaults");
   eq(`${await heads()}`, `${headsBefore}`, "heads on the server");
+  if (!(await exists(`${dataDir}/before-migration.sqlite`))) {
+    throw new Error("a failed update deleted the copy");
+  }
   ok("a migration that fails is undone", `schema ${schemaBefore}, vaults and heads intact`);
 
   console.log("==> a run killed between stop and up");
@@ -665,9 +673,34 @@ console.log(JSON.stringify({ schema: schema.value, probe_table: table.n, migrate
   eq(await health(), "healthy", "the recovered container");
   eq((await probeDb()).schema, schemaAtKill, "the migration was undone");
   eq(`${await heads()}`, `${headsAtKill}`, "heads on the server");
+  if (!(await exists(`${dataDir}/before-migration.sqlite`))) {
+    throw new Error("a recovery rollback deleted the copy");
+  }
   if (await exists(`${statusDir}/recover`)) throw new Error("the recover marker survived");
   if (afterKill.text) throw new Error(`the recovery was not silent: ${afterKill.text}`);
   ok("a kill inside up --wait is finished by the next run", "migration undone, data kept");
+
+  console.log("==> a non-migrating update clears a stale copy");
+  await update("v4");
+  eq(await result(), "updated", "the job's result");
+  eq(await running(), await imageId("v4"), "the running image");
+  if (await exists(`${dataDir}/before-migration.sqlite`)) {
+    throw new Error("a stale before-migration.sqlite survived a successful update");
+  }
+  ok("a non-migrating update drops any stale copy");
+
+  console.log("==> a release that migrates and succeeds");
+  await update("migrated");
+  eq(await result(), "updated", "the job's result");
+  eq(await running(), await imageId("migrated"), "the running image");
+  eq(await health(), "healthy", "the migrated container");
+  const afterMigrate = await probeDb();
+  eq(afterMigrate.schema, "18", "the migration ran");
+  eq(`${afterMigrate.probe_table}`, "1", "the migration's table exists");
+  if (await exists(`${dataDir}/before-migration.sqlite`)) {
+    throw new Error("before-migration.sqlite survived a successful migrating update");
+  }
+  ok("a successful migrating update removes the copy", `schema ${afterMigrate.schema}`);
 
   console.log("==> the guard refuses anything another user can write");
   const keptResult = await Deno.readTextFile(`${statusDir}/result`);
@@ -772,6 +805,22 @@ console.log(JSON.stringify({ schema: schema.value, probe_table: table.n, migrate
   ]);
   await job();
   if (await exists(`${statusDir}/PWNED`)) throw new Error("the request ran as a command");
+  await sh([
+    "docker",
+    "exec",
+    geode,
+    "ln",
+    "-s",
+    "../update-status/canary",
+    "/data/before-migration.sqlite",
+  ]);
+  await update("v4");
+  eq(await result(), "updated", "the job's result");
+  eq(await hostsSum(), hostsBefore, "a linked copy did not touch a host file");
+  if (!(await exists(`${dataDir}/before-migration.sqlite`))) {
+    throw new Error("a linked copy was deleted instead of ignored");
+  }
+  await sh(["docker", "exec", await container(), "rm", "-f", "/data/before-migration.sqlite"]);
   ok("a request is a name, never a path or a command");
 
   console.log("==> a FIFO where the copy should be");

@@ -317,7 +317,9 @@ docker compose pull && docker compose up -d
 
 Either way your data and admin token stay (both plain and `sha256:` values in `.env` keep
 working; see [Admin token](#admin-token) to switch an older install to the hashed form), and Caddy
-keeps serving. A new image only exists when a
+keeps serving. If the update ran a migration, the server leaves `data/before-migration.sqlite` on
+disk, which holds device tokens: the host update job deletes it once the new container is healthy,
+and after a manual update you can delete it once the server runs fine. A new image only exists when a
 release is cut, and `/version` reports the one that is running. The tag in `compose.yaml` decides
 which releases you get: `latest` moves on final releases promoted to the community directory,
 `beta` moves on every release (betas and finals, so `:beta` reaches the final too).

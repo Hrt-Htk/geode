@@ -51,7 +51,7 @@ data/
 ├── geode.db                    # SQLite (WAL mode)
 ├── geode.db-wal
 ├── geode.db-shm
-├── before-migration.sqlite      # copy taken before the last migrating start (§3)
+├── before-migration.sqlite      # copy taken before a migrating start; removed after update (§3, §11)
 └── blobs/
     └── <vaultId>/
         ├── 0a/
@@ -159,6 +159,9 @@ copy intact, and the next migrating start removes the temp file.
 refuses to start with the database untouched: each migration is already atomic, so a refused start
 leaves the schema it had.
 - **One info line** with the file name, its size and how long the copy took.
+- **Removed after a confirmed update.** The host update job (§11) deletes regular
+  `before-migration.sqlite` once the new image passes its health check (never on failure or
+  rollback); after a manual update, delete it once the server is running, as it holds device tokens.
 
 The blob store is not copied: migrations only change the database.
 
@@ -904,7 +907,11 @@ the rate limit. A normal run prints nothing on stderr, so
 cron does not mail.
 
 **Rollback, and a run that dies.** Before it takes the container over, the job writes the running
-image to `recover` and clears that after the last healthy `up` of either path. A run killed in
+image to `recover` and clears that after the last healthy `up` of either path. Once a normal `up
+--wait` succeeds, the job deletes any regular `data/before-migration.sqlite` (via `find -type f
+-delete`, never following a link) before writing `updated`, so both migrating updates and
+non-migrating updates clear any copy holding plain device tokens; failure and rollback paths never
+delete it. A run killed in
 between leaves Geode down, or on the failed image, with no request left to ask again, so the next run
 finishes that rollback from `recover` and reports `rolled-back`: stop, tag the old image back,
 restore if a migration ran, `up --pull never`. It only ever acts on this job's own marker, so it is
@@ -973,11 +980,13 @@ request), uid 1993 on the read-only rootfs, the disk-usage route against the hos
 log without any credential header, the healthcheck, the rate-limit buckets of both fronts, and no route
 out. `scripts/host-update-test.ts` drives `geode-update.sh` against a throwaway registry: nothing new,
 a real update with the plugin's sync core committing through it, a release that never reports healthy
-(and the same one again), a failed migration whose database is restored with its vaults and heads, a
-run killed between `stop` and `up` and one killed inside `up --wait`, a prune during a failing start,
+(and the same one again), a failed migration whose database is restored with its vaults and heads
+while keeping the copy, a non-migrating update clearing a stale copy, a successful migrating update
+removing the copy, a run killed between `stop` and `up` and one killed inside `up --wait`, a prune during a failing start,
 the lock, the rate limit, the
 guard on a writable directory, compose file, override or script, a status folder with nothing in it a
-container could lock, a FIFO or link where the database copy should be, and the job attacked from
+container could lock, a FIFO or link where the database copy should be (on both rollback and
+success), and the job attacked from
 inside the container. `ci.yml` runs both on both
 architectures, and `shellcheck -s sh` over the job. A real-Obsidian run attaches through the
 fixtures' external-server switch (`GEODE_E2E_SERVER_URL`, `GEODE_E2E_DATA_DIR`, `GEODE_ADMIN_TOKEN`).
