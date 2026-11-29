@@ -9,7 +9,7 @@ import {
 } from "./http-helpers.ts";
 import { paramsOutOfBand } from "./kdf-bounds.ts";
 import { checkAdminRate, recordAdminFailure } from "./rate-limit.ts";
-import { parseBearerHeader, validateAdminToken } from "./auth.ts";
+import { hashDeviceToken, parseBearerHeader, validateAdminToken } from "./auth.ts";
 import { b64encode } from "../core/protocol.ts";
 import type { Database } from "@db/sqlite";
 
@@ -151,13 +151,14 @@ export async function handleCreateDevice(
     .replace(/\+/g, "-")
     .replace(/\//g, "_")
     .replace(/=/g, "");
+  const tokenHash = hashDeviceToken(token);
 
   db.run(
     "INSERT INTO devices(id, vault_id, name, token) VALUES(?,?,?,?)",
     deviceId,
     vaultId,
     body.device_name,
-    token,
+    tokenHash,
   );
 
   log.info("device created", { device_id: deviceId, vault_id: vaultId });

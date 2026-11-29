@@ -1,7 +1,7 @@
 import { assertEquals } from "@std/assert";
 import { sha256 } from "@noble/hashes/sha2";
 import { toHex } from "../../../core/hash.ts";
-import { validateAdminToken } from "../../../server/auth.ts";
+import { hashDeviceToken, validateAdminToken } from "../../../server/auth.ts";
 import { insertVersion, openDb } from "../../../server/db.ts";
 import { resetRateLimits } from "../../../server/rate-limit.ts";
 import { vaultRoutes } from "../../../server/routes.ts";
@@ -32,7 +32,7 @@ function setupVaultAndDevice(
     deviceId,
     vaultId,
     "test-device",
-    token,
+    hashDeviceToken(token),
   );
   return { vaultId, deviceId, token };
 }

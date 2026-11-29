@@ -3,6 +3,7 @@
 // vault down. A body past the route's cap is 413, and the read aborts at the cap
 // instead of draining the stream.
 import { insertVersion, openDb } from "../../../server/db.ts";
+import { hashDeviceToken } from "../../../server/auth.ts";
 import { trashHead } from "../../../server/trash-db.ts";
 import { vaultRoutes } from "../../../server/routes.ts";
 import { MAX_JSON_BODY } from "../../../server/http-helpers.ts";
@@ -57,7 +58,7 @@ function setup(): Ctx {
     DEVICE_ID,
     vaultId,
     "test-device",
-    token,
+    hashDeviceToken(token),
   );
   insertVersion(db, vaultId, PATH_HASH, 0, new Uint8Array([1, 2]), [H("c")], false, DEVICE_ID);
   insertVersion(db, vaultId, PATH_HASH, 1, new Uint8Array([1, 2]), [], true, DEVICE_ID);

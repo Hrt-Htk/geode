@@ -2,7 +2,7 @@
 // (a manual `sqlite3` delete does), and those tokens stayed live: every blob route
 // keys storage off the token's own vault_id, so an orphan token could still write
 // chunks into a vault directory nothing counts or budgets. Validation joins the vault.
-import { validateToken } from "../../../server/auth.ts";
+import { hashDeviceToken, validateToken } from "../../../server/auth.ts";
 import { blobRoutes } from "../../../server/blob-routes.ts";
 import { openDb } from "../../../server/db.ts";
 import { assert, assertEquals } from "@std/assert";
@@ -28,7 +28,7 @@ Deno.test({
         "dev1",
         "gone-vault",
         "test-device",
-        "orphan-token",
+        hashDeviceToken("orphan-token"),
       );
       // A manual delete, not the server's: the FK cascade never runs.
       db.exec("PRAGMA foreign_keys=OFF");
@@ -81,7 +81,7 @@ Deno.test({
         "dev1",
         "gone-vault",
         "test-device",
-        "orphan-token",
+        hashDeviceToken("orphan-token"),
       );
       // Delete the vault the way an operator does: the next lookup must fail. The rows outlive
       // the vault because that manual delete runs with foreign_keys off.

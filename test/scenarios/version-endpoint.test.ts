@@ -2,6 +2,7 @@ import { assertEquals } from "@std/assert";
 import { openDb } from "../../server/db.ts";
 import { vaultRoutes } from "../../server/routes.ts";
 import { SERVER_VERSION } from "../../server/version-gate.ts";
+import { hashDeviceToken } from "../../server/auth.ts";
 
 function ensureVaultAndDevice(
   db: ReturnType<typeof openDb>,
@@ -20,7 +21,7 @@ function ensureVaultAndDevice(
     deviceId,
     vaultId,
     "test-device",
-    "test-token",
+    hashDeviceToken("test-token"),
   );
 }
 

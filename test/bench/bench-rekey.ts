@@ -13,6 +13,7 @@ import { makeRekeyClient, putVaultAuth } from "../../plugin/plumbing/rekey-clien
 import { type RekeyCursor, type RekeyCursorStore, runRekey } from "../../plugin/sync/rekey-run.ts";
 import { pair, TEST_KDF, TestPlugin } from "../two-vault-driver.ts";
 import { arraysEqual } from "../helpers/bytes.ts";
+import { hashDeviceToken } from "../../server/auth.ts";
 
 type BenchFile = { path: string; data: Uint8Array };
 
@@ -68,7 +69,7 @@ function addDevice(name: string): { id: string; token: string } {
     id,
     vaultId,
     name,
-    token,
+    hashDeviceToken(token),
   );
   return { id, token };
 }

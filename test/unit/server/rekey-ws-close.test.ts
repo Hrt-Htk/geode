@@ -2,6 +2,7 @@
 // session starts and when the switch commits, so connected devices
 // reconnect and read the new hello_ack (rekey flag / verifier hash).
 import { type Database, openDb } from "../../../server/db.ts";
+import { hashDeviceToken } from "../../../server/auth.ts";
 import { vaultRoutes } from "../../../server/routes.ts";
 import { getHub } from "../../../server/ws.ts";
 import { authHashHex, deriveAuthKey } from "../../../core/crypto.ts";
@@ -92,7 +93,7 @@ function setup(): { db: Database; dataDir: string; vaultId: string; token: strin
     "dev1",
     vaultId,
     "test-device",
-    token,
+    hashDeviceToken(token),
   );
   return { db, dataDir, vaultId, token };
 }

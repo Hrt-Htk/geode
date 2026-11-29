@@ -3,6 +3,7 @@
 // never become a trash entry, and both rows survive compaction forever.
 import { VaultHub } from "../../../server/ws.ts";
 import { type Database, openDb } from "../../../server/db.ts";
+import { hashDeviceToken } from "../../../server/auth.ts";
 import { listTrash } from "../../../server/trash-db.ts";
 import { vaultRoutes } from "../../../server/routes.ts";
 import { rowToVersion } from "../../../server/ws-types.ts";
@@ -55,7 +56,7 @@ function seedVault(db: Database): { vaultId: string; deviceId: string; token: st
     deviceId,
     VAULT,
     "test-device",
-    token,
+    hashDeviceToken(token),
   );
   return { vaultId: VAULT, deviceId, token };
 }

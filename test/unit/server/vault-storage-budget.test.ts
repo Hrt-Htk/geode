@@ -5,6 +5,7 @@
 import { blobExists, putBlob, vaultBlobBytes } from "../../../server/blobs.ts";
 import { blobRoutes } from "../../../server/blob-routes.ts";
 import { type Database, getCurrentHeadVersion, insertVersion, openDb } from "../../../server/db.ts";
+import { hashDeviceToken } from "../../../server/auth.ts";
 import { VaultHub } from "../../../server/ws.ts";
 import { addVaultBytes, measureVault, vaultBytes } from "../../../server/vault-budget.ts";
 import { createStaging, switchToStaging } from "../../../server/rekey-store.ts";
@@ -35,7 +36,7 @@ function setup(db: Database): { vaultId: string; deviceId: string; token: string
     deviceId,
     vaultId,
     "test-device",
-    token,
+    hashDeviceToken(token),
   );
   return { vaultId, deviceId, token };
 }

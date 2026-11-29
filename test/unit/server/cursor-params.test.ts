@@ -2,6 +2,7 @@
 // silently empty answer: parseInt returns NaN, every comparison against it is
 // false, and the client reads "no heads" / "no history" as real data.
 import { type Database, insertVersion, openDb } from "../../../server/db.ts";
+import { hashDeviceToken } from "../../../server/auth.ts";
 import { vaultRoutes } from "../../../server/routes.ts";
 import { assertEquals } from "@std/assert";
 import { makeTempDataDir, removeTempDir } from "../../helpers/temp-dir.ts";
@@ -24,7 +25,7 @@ function setup(): { db: Database; dataDir: string; call: (url: string) => Promis
     "dev1",
     "test-vault",
     "test-device",
-    TOKEN,
+    hashDeviceToken(TOKEN),
   );
   insertVersion(db, "test-vault", PATH_HASH, 0, new Uint8Array([1]), [], false, "dev1");
   const handler = vaultRoutes(db, null, dataDir);

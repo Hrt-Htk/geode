@@ -3,7 +3,7 @@ import { blobRoutes } from "../../server/blob-routes.ts";
 import { vaultRoutes } from "../../server/routes.ts";
 import { log } from "../../server/log.ts";
 import { getHub, hubStore } from "../../server/ws.ts";
-import { validateToken } from "../../server/auth.ts";
+import { hashDeviceToken, validateToken } from "../../server/auth.ts";
 import { resetRateLimits } from "../../server/rate-limit.ts";
 import { assert, assertEquals } from "@std/assert";
 import { makeTempDataDir, removeTempDir } from "../helpers/temp-dir.ts";
@@ -30,7 +30,7 @@ function setupFixtures(
     deviceId,
     vaultId,
     "test-device",
-    token,
+    hashDeviceToken(token),
   );
 
   return { vaultId, deviceId, token };

@@ -1,5 +1,6 @@
 import { blobRoutes } from "../../../server/blob-routes.ts";
 import { openDb } from "../../../server/db.ts";
+import { hashDeviceToken } from "../../../server/auth.ts";
 import { assert, assertEquals } from "@std/assert";
 
 const MAX_BLOB_SIZE = 4 * 1024 * 1024;
@@ -25,7 +26,7 @@ Deno.test({
         deviceId,
         vaultId,
         "d",
-        token,
+        hashDeviceToken(token),
       );
 
       // A stream that yields well past the cap; track how many bytes are pulled
@@ -86,7 +87,7 @@ Deno.test({
         deviceId,
         vaultId,
         "d",
-        token,
+        hashDeviceToken(token),
       );
 
       const handler = blobRoutes(dataDir, db);

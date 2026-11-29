@@ -9,6 +9,7 @@ import { b64encode } from "../../../core/protocol.ts";
 import { SERVER_VERSION } from "../../../server/version-gate.ts";
 import { DEFAULT_SETTINGS } from "../../../plugin/plumbing/settings-types.ts";
 import { openSessionStateDB } from "../../helpers/state.ts";
+import { hashDeviceToken } from "../../../server/auth.ts";
 
 /**
  * Regression test: conflict file created on every login.
@@ -223,7 +224,7 @@ Deno.test({
       deviceIdA,
       vaultId,
       "device-A",
-      tokenA,
+      hashDeviceToken(tokenA),
     );
 
     const deviceIdB = crypto.randomUUID();
@@ -233,7 +234,7 @@ Deno.test({
       deviceIdB,
       vaultId,
       "device-B",
-      tokenB,
+      hashDeviceToken(tokenB),
     );
 
     try {
@@ -358,7 +359,7 @@ Deno.test({
       deviceIdA,
       vaultId,
       "device-A",
-      tokenA,
+      hashDeviceToken(tokenA),
     );
 
     const deviceIdB = crypto.randomUUID();
@@ -368,7 +369,7 @@ Deno.test({
       deviceIdB,
       vaultId,
       "device-B",
-      tokenB,
+      hashDeviceToken(tokenB),
     );
 
     try {

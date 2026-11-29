@@ -1,6 +1,7 @@
 import { assertEquals } from "@std/assert";
 import { startTestServer, TestPlugin, TestServer, waitFor } from "../../two-vault-driver.ts";
 import { SERVER_VERSION } from "../../../server/version-gate.ts";
+import { hashDeviceToken } from "../../../server/auth.ts";
 
 async function addPlugin(
   server: TestServer,
@@ -16,7 +17,7 @@ async function addPlugin(
     deviceId,
     vaultId,
     name,
-    token,
+    hashDeviceToken(token),
   );
   const plugin = new TestPlugin({
     url: server.url,
