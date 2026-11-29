@@ -124,6 +124,9 @@ docker tag "$old" "${ref%:*}:before-update" || { result config-failed; exit 1; }
 printf '%s\n' "$old" > "$STATE/recover"
 if compose up -d --wait --wait-timeout "$WAIT" geode >/dev/null 2>&1; then
   rm -f "$STATE/recover"
+  # Drop any pre-migration copy (holds plain device tokens) once the new image is healthy.
+  # Regular files only so a symlink inside data/ is never followed.
+  find "$DATA" -maxdepth 1 -type f -name before-migration.sqlite -delete 2>/dev/null
   result updated
   exit 0
 fi
