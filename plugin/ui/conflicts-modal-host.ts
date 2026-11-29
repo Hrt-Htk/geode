@@ -8,10 +8,15 @@ import { StateDB } from "../plumbing/state.ts";
 import { VaultKeys } from "../../core/crypto.ts";
 import { Transport } from "../sync/transport.ts";
 import { toUint8Array } from "../plumbing/bytes.ts";
-import { countConflictFiles } from "../sync/conflict-list.ts";
+import { withTimeout } from "../plumbing/timeout.ts";
+import {
+  buildConflictRows,
+  type ConflictRow,
+  countConflictFiles,
+  enrichConflictRow,
+} from "../sync/conflict-list.ts";
 import { deviceNameMap } from "../plumbing/provisioning-client.ts";
 import type { ActivityEntry, ActivityInput } from "../sync/activity-log.ts";
-import { buildConflictRows, type ConflictRow } from "../sync/conflict-list.ts";
 import {
   assertStillSameContent,
   executeResolution,
@@ -58,32 +63,51 @@ export function wireConflictCount(host: ConflictsHost): void {
   refresh();
 }
 
+const REMOTE_NAMES_TIMEOUT_MS = 60_000;
+
 export function openConflictsModal(host: ConflictsHost): void {
   if (!host.isUnlocked || !host.state || !host.keys || !host.transport) return;
   const state = host.state;
   const keys = host.keys;
   const transport = host.transport;
   const adapter = statAdapter(host.app);
+  let namesPromise: Promise<Map<string, string> | null> | null = null;
+  const remoteNames = () => {
+    if (!namesPromise) {
+      namesPromise = withTimeout(
+        deviceNameMap(
+          host.pluginSettings.serverUrl,
+          host.pluginSettings.vaultId,
+          host.pluginSettings.deviceToken,
+        ),
+        REMOTE_NAMES_TIMEOUT_MS,
+        "device names",
+      ).catch(() => null).then((names) => {
+        if (!names) namesPromise = null;
+        return names;
+      });
+    }
+    return namesPromise;
+  };
+
   new ConflictsModal(host.app, {
-    loadRows: (deviceNames) =>
+    loadRows: () =>
       buildConflictRows({
         files: () => host.app.vault.getAllLoadedFiles(),
         stat: adapter.stat,
         read: adapter.readBinary,
+        deviceName: host.pluginSettings.deviceName,
+      }),
+    enrichRow: (row) =>
+      enrichConflictRow(row, {
         state,
         transport,
         deviceName: host.pluginSettings.deviceName,
         deviceId: host.pluginSettings.deviceId,
         activity: host.activity?.entries ?? new Map<string, ActivityEntry>(),
-        deviceNames,
+        remoteNames,
       }),
     resolve: (row, action) => resolveConflict(host, row, action, state, keys, transport, adapter),
-    remoteNames: () =>
-      deviceNameMap(
-        host.pluginSettings.serverUrl,
-        host.pluginSettings.vaultId,
-        host.pluginSettings.deviceToken,
-      ),
   }).open();
 }
 

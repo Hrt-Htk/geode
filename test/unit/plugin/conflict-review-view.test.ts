@@ -5,6 +5,7 @@ import {
   BACK_BUTTON,
   comparedLines,
   CONFLICT_GONE,
+  ConflictListLoader,
   dateStamp,
   fileName,
   folderLine,
@@ -195,4 +196,77 @@ Deno.test("conflict-review-view - user copy carries no hyphens or dashes", () =>
     reviewTitle("Notes/Plan.md"),
   ];
   for (const text of copy) assertEquals(/[\u2013\u2014-]/.test(text), false, text);
+});
+
+Deno.test("conflict-review-view - reviewKeys exposes loading state on pending sides", () => {
+  const pending: ConflictRow = {
+    ...CREATING,
+    theirs: { ...CREATING.theirs, loading: true },
+  };
+  const keys = reviewKeys(pending);
+  assertEquals(keys.original.loading, true);
+  assertEquals(keys.conflict.loading, undefined);
+});
+
+Deno.test("ConflictListLoader - an older reload finishing last does not overwrite a newer reload", async () => {
+  let resolveFirst!: (rows: ConflictRow[]) => void;
+  let resolveSecond!: (rows: ConflictRow[]) => void;
+  let call = 0;
+  let updates = 0;
+  const loader = new ConflictListLoader(
+    () =>
+      new Promise<ConflictRow[]>((resolve) => {
+        call++;
+        if (call === 1) resolveFirst = resolve;
+        else resolveSecond = resolve;
+      }),
+    (r) => Promise.resolve(r),
+    () => {
+      updates++;
+    },
+  );
+  assertEquals(loader.rows, null);
+
+  const first = loader.reload();
+  const second = loader.reload();
+  resolveSecond([RECEIVING]);
+  await second;
+  assertEquals(loader.rows, [RECEIVING]);
+
+  resolveFirst([CREATING]);
+  await first;
+  assertEquals(loader.rows, [RECEIVING]);
+  assertEquals(updates, 1);
+});
+
+Deno.test("ConflictListLoader - stale binary enrichment from an earlier reload does not overwrite a newer reload", async () => {
+  const binaryRow: ConflictRow = {
+    path: "Attachments/photo.png",
+    conflictPath: "Attachments/photo (conflict Laptop B 2026-10-21 1405).png",
+    type: "image",
+    conflictFileIsMine: false,
+    sameContent: false,
+    mine: { device: "Another device", time: 1_000, size: 10, loading: true },
+    theirs: { device: "Laptop B", time: 2_000, size: 10 },
+  };
+  let resolveEnrich!: (row: ConflictRow) => void;
+  let round = 0;
+  const loader = new ConflictListLoader(
+    () => Promise.resolve(round++ === 0 ? [binaryRow] : []),
+    () =>
+      new Promise<ConflictRow>((resolve) => {
+        resolveEnrich = resolve;
+      }),
+    () => {},
+  );
+
+  await loader.reload();
+  assertEquals(loader.rows?.length, 1);
+
+  await loader.reload();
+  assertEquals(loader.rows?.length, 0);
+
+  resolveEnrich({ ...binaryRow, mine: { device: "Laptop A", time: 555, size: 10 } });
+  await Promise.resolve();
+  assertEquals(loader.rows?.length, 0);
 });

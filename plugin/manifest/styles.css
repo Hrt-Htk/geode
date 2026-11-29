@@ -712,6 +712,23 @@ body:not(.is-phone) .geode-folders-modal {
   text-overflow: ellipsis;
 }
 
+.geode-conflict-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--size-4-1);
+  color: var(--text-muted);
+}
+
+.geode-conflict-loading-icon {
+  display: inline-flex;
+}
+
+.geode-conflict-loading-icon svg {
+  width: 12px;
+  height: 12px;
+  animation: geode-spin 1s linear infinite;
+}
+
 .geode-conflict-actions {
   display: flex;
   align-items: center;
@@ -868,9 +885,17 @@ body:not(.is-phone) .geode-folders-modal {
   margin-inline-start: auto;
 }
 
+.is-phone .geode-conflict-versions,
 .is-phone .geode-conflict-key {
   grid-template-columns: 1fr;
   gap: var(--size-4-2);
+}
+
+.is-phone .geode-conflict-device,
+.is-phone .geode-conflict-meta {
+  white-space: normal;
+  overflow: visible;
+  overflow-wrap: anywhere;
 }
 
 /* A link is a real control: give it a touch sized tap target on a phone. */
