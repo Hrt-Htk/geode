@@ -1,13 +1,15 @@
 import {
   buildConflictRows,
+  type ConflictEnrichDeps,
   conflictFileIsMine,
   type ConflictRow,
-  type ConflictRowsDeps,
   conflictType,
   countConflictFiles,
+  enrichConflictRow,
   filterConflictRows,
   formatSize,
   keptConflictPath,
+  type LocalConflictRowsDeps,
   typeLabel,
 } from "../../../plugin/sync/conflict-list.ts";
 import { assertEquals } from "@std/assert";
@@ -130,7 +132,7 @@ function deps(
     reads?: string[];
     statFails?: "original" | "conflict";
   } = {},
-): ConflictRowsDeps {
+): LocalConflictRowsDeps & ConflictEnrichDeps {
   const pair = over.pair ?? { original: PATH, conflict: CONFLICT_PATH };
   const failPath = over.statFails ? pair[over.statFails] : null;
   const bytes = (path: string) =>
@@ -175,7 +177,8 @@ function deps(
     deviceName: over.deviceName ?? "Laptop A",
     deviceId: over.deviceId ?? "device-a",
     activity: new Map(),
-    deviceNames: new Map([["device-a", "Laptop A"], ["device-b", "Laptop B"]]),
+    remoteNames: () =>
+      Promise.resolve(new Map([["device-a", "Laptop A"], ["device-b", "Laptop B"]])),
   };
 }
 
@@ -211,10 +214,12 @@ Deno.test("buildConflictRows - both sides holding the same content is flagged", 
   );
 });
 
-Deno.test("buildConflictRows - the original is labelled with its server head's device and time", async () => {
+Deno.test("enrichConflictRow - the original is labelled with its server head's device and time", async () => {
   // The creating device: the copy holds this device's edit, the original the head.
-  const [creating] = await buildConflictRows(
-    deps({ deviceName: "Laptop B", deviceId: "device-b" }),
+  const creatingDeps = deps({ deviceName: "Laptop B", deviceId: "device-b" });
+  const creating = await enrichConflictRow(
+    (await buildConflictRows(creatingDeps))[0],
+    creatingDeps,
   );
   assertEquals(creating.conflictFileIsMine, true);
   assertEquals(creating.mine.device, "Laptop B");
@@ -223,19 +228,22 @@ Deno.test("buildConflictRows - the original is labelled with its server head's d
   assertEquals(creating.theirs.device, "Laptop A");
   assertEquals(creating.theirs.time, 555);
   // The receiving device: the copy arrived, the original is ours.
-  const [receiving] = await buildConflictRows(deps({ deviceName: "Laptop A" }));
+  const receivingDeps = deps({ deviceName: "Laptop A" });
+  const receiving = await enrichConflictRow(
+    (await buildConflictRows(receivingDeps))[0],
+    receivingDeps,
+  );
   assertEquals(receiving.conflictFileIsMine, false);
   assertEquals(receiving.mine.device, "Laptop A");
   assertEquals(receiving.mine.time, 555);
   assertEquals(receiving.theirs.device, "Laptop B");
 });
 
-Deno.test("buildConflictRows - a third device labels the original with the head's device", async () => {
+Deno.test("enrichConflictRow - a third device labels the original with the head's device", async () => {
   // Neither side is ours here: the copy came from Laptop B, the original was
   // written by Laptop A. The original's card must name Laptop A, not this device.
-  const [row] = await buildConflictRows(
-    deps({ deviceName: "Laptop C", deviceId: "device-c" }),
-  );
+  const d = deps({ deviceName: "Laptop C", deviceId: "device-c" });
+  const row = await enrichConflictRow((await buildConflictRows(d))[0], d);
   assertEquals(row.conflictFileIsMine, false);
   assertEquals(row.mine.device, "Laptop A");
   assertEquals(row.mine.time, 555);
@@ -253,9 +261,13 @@ Deno.test("buildConflictRows - the conflict copy is labelled with its own device
 });
 
 Deno.test("buildConflictRows - a stat that throws keeps the row, its size unknown", async () => {
-  // A hard FS error is not fatal: the row stays, with no size, and the original
-  // still takes the server head's time.
-  const [noOriginal] = await buildConflictRows(deps({ statFails: "original" }));
+  // A hard FS error is not fatal: the row stays, with no size, and after
+  // enrichment the original still takes the server head's time.
+  const origFailDeps = deps({ statFails: "original" });
+  const [diskNoOriginal] = await buildConflictRows(origFailDeps);
+  assertEquals(diskNoOriginal.mine.size, null);
+  assertEquals(diskNoOriginal.mine.time, null);
+  const noOriginal = await enrichConflictRow(diskNoOriginal, origFailDeps);
   assertEquals(noOriginal.mine.size, null);
   assertEquals(noOriginal.mine.time, 555);
   const [noConflict] = await buildConflictRows(deps({ statFails: "conflict" }));
@@ -267,4 +279,102 @@ Deno.test("formatSize renders bytes, KB and MB", () => {
   assertEquals(formatSize(512), "512 B");
   assertEquals(formatSize(2048), "2.0 KB");
   assertEquals(formatSize(5 * 1024 * 1024), "5.0 MB");
+});
+
+Deno.test("buildConflictRows - resolves rows from disk without waiting on transport", async () => {
+  const hangingTransport = {
+    getVersionChain: () => new Promise(() => {}),
+  } as unknown as Transport;
+  const d = deps({
+    pair: {
+      original: "Attachments/photo.png",
+      conflict: "Attachments/photo (conflict Laptop B 2026-07-07 1000).png",
+    },
+  });
+  d.transport = hangingTransport;
+
+  let timer: number | undefined;
+  const rows = await Promise.race([
+    buildConflictRows(d),
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error("buildConflictRows waited on transport")), 100);
+    }),
+  ]);
+  clearTimeout(timer);
+
+  assertEquals(rows.length, 1);
+  assertEquals(rows[0].path, "Attachments/photo.png");
+  assertEquals(rows[0].mine.loading, true);
+  assertEquals(rows[0].mine.time, 1_000);
+  assertEquals(rows[0].mine.size, 11);
+  assertEquals(rows[0].theirs.device, "Laptop B");
+  assertEquals(rows[0].theirs.loading, undefined);
+  assertEquals(rows[0].theirs.time, 2_000);
+  assertEquals(rows[0].theirs.size, 11);
+});
+
+Deno.test("enrichConflictRow - resolves original device and time from server head and clears loading", async () => {
+  const baseDeps = deps({ deviceName: "Laptop B", deviceId: "device-b" });
+  baseDeps.transport = {
+    getVersionChain: () => new Promise(() => {}),
+  } as unknown as Transport;
+  const [diskRow] = await buildConflictRows(baseDeps);
+  assertEquals(diskRow.theirs.loading, true);
+
+  const enriched = await enrichConflictRow(
+    diskRow,
+    deps({ deviceName: "Laptop B", deviceId: "device-b" }),
+  );
+  assertEquals(enriched.theirs.loading, undefined);
+  assertEquals(enriched.theirs.device, "Laptop A");
+  assertEquals(enriched.theirs.time, 555);
+  assertEquals(enriched.mine.device, "Laptop B");
+});
+
+Deno.test("enrichConflictRow - falls back to Another device and clears loading when server fails", async () => {
+  const baseDeps = deps({ deviceName: "Laptop B", deviceId: "device-b" });
+  const [diskRow] = await buildConflictRows(baseDeps);
+  const failingDeps = deps({ deviceName: "Laptop B", deviceId: "device-b" });
+  failingDeps.transport = {
+    getVersionChain: () => Promise.reject(new Error("timeout")),
+  } as unknown as Transport;
+
+  const fallback = await enrichConflictRow(diskRow, failingDeps);
+  assertEquals(fallback.theirs.loading, undefined);
+  assertEquals(fallback.theirs.device, "Another device");
+
+  const receivingDeps = deps({ deviceName: "Laptop A", deviceId: "device-a" });
+  const [receivingDiskRow] = await buildConflictRows(receivingDeps);
+  assertEquals(receivingDiskRow.conflictFileIsMine, false);
+  receivingDeps.transport = {
+    getVersionChain: () => Promise.reject(new Error("timeout")),
+  } as unknown as Transport;
+  const receivingFallback = await enrichConflictRow(receivingDiskRow, receivingDeps);
+  assertEquals(receivingFallback.mine.loading, undefined);
+  assertEquals(receivingFallback.mine.device, "Another device");
+
+  const noNamesDeps = deps({ deviceName: "Laptop B", deviceId: "device-b" });
+  noNamesDeps.remoteNames = () => Promise.resolve(null);
+  const noNamesFallback = await enrichConflictRow(diskRow, noNamesDeps);
+  assertEquals(noNamesFallback.theirs.loading, undefined);
+  assertEquals(noNamesFallback.theirs.device, "Another device");
+});
+
+Deno.test("enrichConflictRow - old-format conflict file stays loading on both sides until enriched", async () => {
+  const oldPair = {
+    original: "Notes/old.md",
+    conflict: "Notes/old.conflict-2026-07-07T10-00-00.md",
+  };
+  const diskDeps = deps({ pair: oldPair, deviceName: "Laptop B", deviceId: "device-b" });
+  const [diskRow] = await buildConflictRows(diskDeps);
+  assertEquals(diskRow.mine.loading, true);
+  assertEquals(diskRow.theirs.loading, true);
+
+  const enriched = await enrichConflictRow(diskRow, diskDeps);
+  assertEquals(enriched.conflictFileIsMine, true);
+  assertEquals(enriched.mine.device, "Laptop B");
+  assertEquals(enriched.mine.loading, undefined);
+  assertEquals(enriched.theirs.device, "Laptop A");
+  assertEquals(enriched.theirs.time, 555);
+  assertEquals(enriched.theirs.loading, undefined);
 });

@@ -104,6 +104,7 @@ export type VersionKey = {
   device: string;
   /** Date and time, or NO_DATE. */
   when: string;
+  loading?: boolean;
 };
 
 /** The two versions by file: the original (the normal named file, the version
@@ -127,11 +128,52 @@ export function reviewKeys(
     name: fileName(path),
     device: side.device,
     when: side.time === null ? NO_DATE : dateStamp(side.time),
+    ...(side.loading ? { loading: true } : {}),
   });
   return {
     original: key(ORIGINAL_LABEL, row.path, original),
     conflict: key(CONFLICT_LABEL, row.conflictPath, conflict),
   };
+}
+
+/** Generation-guarded loader for the conflicts list: disk rows show at once, an
+ * older reload finishing last never overwrites a newer one, and only non-note
+ * rows enrich their cards in the background. */
+export class ConflictListLoader {
+  rows: ConflictRow[] | null = null;
+  private gen = 0;
+  private disposed = false;
+
+  constructor(
+    private loadRows: () => Promise<ConflictRow[]>,
+    private enrichRow: (row: ConflictRow) => Promise<ConflictRow>,
+    private onUpdate: () => void,
+  ) {}
+
+  dispose(): void {
+    this.disposed = true;
+    this.gen++;
+  }
+
+  async reload(): Promise<void> {
+    const gen = ++this.gen;
+    const rows = await this.loadRows();
+    if (this.disposed || gen !== this.gen) return;
+    this.rows = rows;
+    this.onUpdate();
+    for (const row of rows) {
+      if (row.type === "note") continue;
+      if (!row.mine.loading && !row.theirs.loading) continue;
+      void this.enrichOne(gen, row);
+    }
+  }
+
+  private async enrichOne(gen: number, row: ConflictRow): Promise<void> {
+    const next = await this.enrichRow(row);
+    if (this.disposed || gen !== this.gen || !this.rows) return;
+    this.rows = this.rows.map((r) => (r.conflictPath === row.conflictPath ? next : r));
+    this.onUpdate();
+  }
 }
 
 /** Which resolution each button runs: keep original keeps row.path's content,

@@ -16,8 +16,9 @@ import { type ResolutionAction } from "../sync/conflict-resolve.ts";
 import { formatUserError } from "../plumbing/errors.ts";
 import { confirmKeepVersion } from "./confirm-copy.ts";
 import { ConfirmModal } from "./confirm-modal.ts";
-import { ConflictReviewModal } from "./conflict-review-modal.ts";
+import { ConflictReviewModal, renderConflictLoading } from "./conflict-review-modal.ts";
 import {
+  ConflictListLoader,
   dateStamp,
   fileName,
   folderLine,
@@ -34,22 +35,21 @@ import {
 } from "./conflict-review-view.ts";
 
 export interface ConflictsModalDeps {
-  loadRows: (deviceNames: Map<string, string> | null) => Promise<ConflictRow[]>;
+  loadRows: () => Promise<ConflictRow[]>;
+  enrichRow: (row: ConflictRow) => Promise<ConflictRow>;
   /** Executes the resolution; returns the kept conflict path for keep both. */
   resolve: (row: ConflictRow, action: ResolutionAction) => Promise<string | null>;
-  /** One-shot deviceId→name fetch; null on failure keeps the neutral labels. */
-  remoteNames?: () => Promise<Map<string, string> | null>;
 }
 
 export class ConflictsModal extends Modal {
   private query = "";
-  private rows: ConflictRow[] = [];
-  private deviceNames: Map<string, string> | null = null;
+  private loader: ConflictListLoader;
   private bodyEl!: HTMLElement;
 
   constructor(app: App, private deps: ConflictsModalDeps) {
     super(app);
     this.modalEl.addClass("geode-conflicts-modal");
+    this.loader = new ConflictListLoader(deps.loadRows, deps.enrichRow, () => this.render());
   }
 
   onOpen(): void {
@@ -69,31 +69,22 @@ export class ConflictsModal extends Modal {
       b.onClick(() => this.close());
     });
     this.render();
-    void this.reload();
-    // Rows render "Another device" until the device list lands, then re-render.
-    void this.deps.remoteNames?.().then((names) => {
-      if (names) {
-        this.deviceNames = names;
-        void this.reload();
-      }
-    });
+    void this.loader.reload();
   }
 
   onClose(): void {
+    this.loader.dispose();
     this.contentEl.empty();
-  }
-
-  private async reload(): Promise<void> {
-    this.rows = await this.deps.loadRows(this.deviceNames);
-    this.render();
   }
 
   private render(): void {
     const c = this.bodyEl;
+    const prevScroll = c.querySelector(".geode-conflicts-scroll")?.scrollTop ?? 0;
     c.empty();
-    const shown = filterConflictRows(this.rows, this.query);
     const scroll = c.createDiv({ cls: "geode-conflicts-scroll" });
-    if (this.rows.length === 0) {
+    if (!this.loader.rows) return;
+    const shown = filterConflictRows(this.loader.rows, this.query);
+    if (this.loader.rows.length === 0) {
       this.renderEmpty(scroll);
     } else if (shown.length === 0) {
       const nomatch = scroll.createDiv({ cls: "geode-no-matches", text: "No matches." });
@@ -101,6 +92,7 @@ export class ConflictsModal extends Modal {
     } else {
       for (const row of shown) this.renderRow(scroll, row);
     }
+    scroll.scrollTop = prevScroll;
   }
 
   private renderRow(parent: HTMLElement, row: ConflictRow): void {
@@ -155,7 +147,9 @@ export class ConflictsModal extends Modal {
         const src = file instanceof TFile ? this.app.vault.getResourcePath(file) : "";
         card.createDiv({ cls: "geode-conflict-thumb" }).createEl("img", { attr: { src } });
       }
-      card.createDiv({ cls: "geode-conflict-device", text: side.device });
+      const deviceEl = card.createDiv({ cls: "geode-conflict-device" });
+      if (side.loading) renderConflictLoading(deviceEl);
+      else deviceEl.setText(side.device);
       const when = side.time === null ? NO_DATE : dateStamp(side.time);
       const size = side.size !== null ? ` · ${formatSize(side.size)}` : "";
       card.createDiv({ cls: "geode-conflict-meta", text: when + size });
@@ -183,7 +177,8 @@ export class ConflictsModal extends Modal {
   private review(row: ConflictRow): void {
     new ConflictReviewModal(this.app, {
       row,
-      resolve: (action) => this.resolveAction(row, action),
+      enrichRow: this.deps.enrichRow,
+      resolve: (latest, action) => this.resolveAction(latest, action),
     }).open();
   }
 
@@ -234,11 +229,11 @@ export class ConflictsModal extends Modal {
       await this.deps.resolve(row, action);
     } catch (e) {
       new Notice(formatUserError(e));
-      await this.reload();
+      await this.loader.reload();
       return false;
     }
     new Notice(notice);
-    await this.reload();
+    await this.loader.reload();
     return true;
   }
 
@@ -250,11 +245,11 @@ export class ConflictsModal extends Modal {
       keptPath = await this.deps.resolve(row, "keep-both");
     } catch (e) {
       new Notice(formatUserError(e));
-      await this.reload();
+      await this.loader.reload();
       return false;
     }
     new Notice(keptPath ? `Kept both. "${keptPath}" is next to the original.` : "Kept both.");
-    await this.reload();
+    await this.loader.reload();
     return true;
   }
 

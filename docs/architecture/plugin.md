@@ -728,7 +728,14 @@ notice.
 (view + modal), activity, mass-delete review, re-key, rename vault, server address, export.
 
 **Conflicts** (`ui/conflicts-modal.ts` + `conflict-review-modal.ts`, logic in the `obsidian`-free
-`conflict-review-view.ts`): the list row is the file name over its folder with Review and Open both.
+`conflict-review-view.ts`): `buildConflictRows` scans disk only so rows appear as soon as the modal
+opens (`"No conflicts."` renders only after the disk scan finds none), and `ConflictListLoader`
+guards reloads by generation so an older load never overwrites a newer one. Note rows need nothing
+from the server in the list: the row is the file name over its folder with Review and Open both.
+Review (`ConflictReviewModal`) shows the comparison at once and runs `enrichConflictRow` for the
+header key's server-dependent device and time, showing a loading element until the answer (falling
+back to `"Another device"` on failure or timeout). Binaries keep their thumbnails, local mtime/size,
+and in-row keep actions at once, enriching server-dependent card labels concurrently in the list.
 Review compares the original (server copy) with the set aside conflict file line by line: shared
 lines plain, a version's own lines in that version's colour with a margin bar, the two names as the
 key. Each key carries the device and the time that side wrote: the original the server head
@@ -738,7 +745,6 @@ same content the window says so (`ConflictRow.sameContent`), sizes itself to its
 Remove conflict and Back only. Keep original and Keep conflict name the files; which `keep-mine`/`keep-theirs` they run
 inverts with `conflictFileIsMine`. The button, its confirm, its notice and the activity line use the
 same words.
-Binaries keep their thumbnails and in row keep actions.
 
 **History window** (`ui/history-modal.ts` + `history-pane.ts`): a click redraws only what it
 changed. Opening or closing a day rebuilds the list; selecting a version, the list and the preview;
