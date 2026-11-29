@@ -88,6 +88,8 @@ test("copy: every settings description is one line, no dashes", async () => {
     await waitForUnlocked(o);
     await waitForStatusBar(o.win, "Geode: synced", 60_000);
 
+    // Fresh Obsidian profiles open at 1024x800, narrowing the settings modal below its 700px desktop column.
+    await o.win.setViewportSize({ width: 1280, height: 860 });
     await openSettingsTab(o);
     await o.eval(`document.querySelectorAll(".notice").forEach((n) => n.remove()); return true;`);
     // Let live rows (trash count, storage, devices summary, sync status) settle.

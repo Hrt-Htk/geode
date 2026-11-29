@@ -118,7 +118,7 @@ test("confirms: destructive actions ask first, cancel is a no-op, rename validat
     await expect(confirmModal).toBeVisible({ timeout: 10_000 });
     const resyncSpec = await confirmModalText(obsidian);
     expect(resyncSpec.title).toBe("Resync from scratch?");
-    expect(resyncSpec.message).toBe("Rebuilds this device's sync state from the server.");
+    expect(resyncSpec.message).toBe("Downloads the whole vault from the server again.");
     await shotModal(obsidian, SHOT_RESYNC);
 
     await obsidian.win.locator('[data-testid="geode-confirm-cancel"]').click();

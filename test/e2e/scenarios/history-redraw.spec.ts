@@ -79,7 +79,7 @@ test("history window: a click redraws only what it changed and the list keeps it
     await o.eval(`
       const file = app.vault.getFileByPath(${JSON.stringify(NOTE)});
       await app.workspace.getLeaf(true).openFile(file);
-      app.commands.executeCommandById("geode:geode-show-file-history");
+      app.commands.executeCommandById("geode:show-file-history");
       return true;
     `);
     const markdown = o.win.locator(`${MODAL} [data-testid="geode-history-markdown"]`);

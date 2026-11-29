@@ -43,6 +43,8 @@ test("issue493: kill with pending commits against a down server → relaunch →
     deviceId: device.deviceId,
     deviceToken: device.token,
     salt: server.salt,
+    // Config sync off: Obsidian rewrites .obsidian/appearance.json on relaunch, adding a spurious version.
+    syncObsidianConfig: false,
   });
 
   const a = await launchObsidian({
@@ -93,6 +95,7 @@ test("issue493: kill with pending commits against a down server → relaunch →
       path.join(a.vaultDir, ".obsidian", "plugins", "geode", "local-files.json"),
       "utf8",
     ).catch((e) => `READ FAIL: ${String(e)}`);
+    await mkdir("tmp", { recursive: true });
     await writeFile("tmp/493-commits-state-at-kill.json", stateAtKill);
     const a2 = await launchObsidian({
       vaultDir: a.vaultDir,
@@ -120,7 +123,6 @@ test("issue493: kill with pending commits against a down server → relaunch →
         `JSON.stringify([...app.plugins.plugins.geode.state.getAllLocalFiles().entries()].filter(([p]) => p.startsWith("docs/")).map(([p, r]) => [p, r.last_seen_version, r.deleted]))`,
       );
       const dbRows = serverVersionsDump(server.dataDir, server.vaultId);
-      await mkdir("tmp", { recursive: true });
       await writeFile(
         "tmp/493-commits-desktop-evidence.txt",
         `conflictFiles: ${
