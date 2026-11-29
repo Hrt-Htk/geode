@@ -2,6 +2,7 @@ import { dirname } from "@std/path";
 import { arraysEqual } from "./helpers/bytes.ts";
 import { serveOnPortZero } from "./helpers/port.ts";
 import { openDb } from "../server/db.ts";
+import { hashDeviceToken, migrateDeviceTokens, validateToken } from "../server/auth.ts";
 import { blobRoutes } from "../server/blob-routes.ts";
 import { vaultRoutes } from "../server/routes.ts";
 import { getHub, hubStore } from "../server/ws.ts";
@@ -870,6 +871,7 @@ export function startTestServer(adminToken = "test-admin"): TestServer {
     restart: async () => {
       await tearDown();
       stack = openStack(dataDir, adminToken);
+      migrateDeviceTokens(stack.db, `${dataDir}/geode.db`);
       listen();
     },
     stop: async () => {
@@ -907,17 +909,14 @@ function handleTestUpgrade(
     return new Response("invalid token", { status: 400 });
   }
 
-  // Look up device_id from token (FK constraint requires device UUID, not token)
-  const deviceRow = db.prepare(
-    "SELECT id FROM devices WHERE token = ? LIMIT 1",
-  ).get(token) as { id: string } | null;
-  if (!deviceRow) {
+  const deviceInfo = validateToken(db, token);
+  if (!deviceInfo || deviceInfo.vault_id !== vaultId) {
     return new Response("unknown device", { status: 401 });
   }
 
   const { response, socket } = Deno.upgradeWebSocket(req, { protocol });
   const hub = getHub(db, dataDir, vaultId);
-  hub.handleConnection(socket, deviceRow.id).catch((e) => {
+  hub.handleConnection(socket, deviceInfo.device_id).catch((e) => {
     serverLog.warn("hub error", { error: e.message });
   });
   return response;
@@ -953,7 +952,7 @@ export async function pair(): Promise<PairedVaults> {
     deviceIdA,
     vaultId,
     "device-A",
-    tokenA,
+    hashDeviceToken(tokenA),
   );
 
   const deviceIdB = crypto.randomUUID();
@@ -963,7 +962,7 @@ export async function pair(): Promise<PairedVaults> {
     deviceIdB,
     vaultId,
     "device-B",
-    tokenB,
+    hashDeviceToken(tokenB),
   );
 
   const A = new TestPlugin({
@@ -1195,7 +1194,7 @@ async function createTestPlugin(
     deviceId,
     vaultId,
     name,
-    token,
+    hashDeviceToken(token),
   );
 
   const plugin = new TestPlugin({

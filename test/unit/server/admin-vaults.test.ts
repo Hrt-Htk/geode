@@ -6,7 +6,7 @@ import {
   handleRevokeDevice,
 } from "../../../server/admin-vaults.ts";
 import { handleCreateDevice, handleCreateVault } from "../../../server/provisioning.ts";
-import { validateToken } from "../../../server/auth.ts";
+import { hashDeviceToken, validateToken } from "../../../server/auth.ts";
 import { openDb } from "../../../server/db.ts";
 import { b64encode } from "../../../core/protocol.ts";
 import { assert, assertEquals } from "@std/assert";
@@ -41,7 +41,7 @@ function createDevice(db: Database, vaultId: string): { deviceId: string; token:
     deviceId,
     vaultId,
     "test-device",
-    token,
+    hashDeviceToken(token),
   );
   return { deviceId, token };
 }
@@ -622,16 +622,17 @@ Deno.test({
 
 /** The row migration 016 flags: a legacy `geode-trash-restore` device. It authored
  * versions (history keeps it, the FK needs it) but is not a device the user has. */
-function createRestoreDevice(db: Database, vaultId: string): string {
+function createRestoreDevice(db: Database, vaultId: string): { id: string; token: string } {
   const id = crypto.randomUUID();
+  const token = `restore-token-${id}`;
   db.run(
     "INSERT INTO devices(id, vault_id, name, token, is_restore) VALUES(?,?,?,?,1)",
     id,
     vaultId,
     "geode-trash-restore",
-    `restore-token-${id}`,
+    hashDeviceToken(token),
   );
-  return id;
+  return { id, token };
 }
 
 Deno.test({
@@ -642,7 +643,7 @@ Deno.test({
       const db = openDb(dataDir);
       const { vaultId } = createVault(db);
       const { deviceId, token } = createDevice(db, vaultId);
-      const restoreId = createRestoreDevice(db, vaultId);
+      const { id: restoreId } = createRestoreDevice(db, vaultId);
 
       const vaults = await handleListVaults(
         db,
@@ -683,7 +684,7 @@ Deno.test({
     try {
       const db = openDb(dataDir);
       const { vaultId } = createVault(db);
-      const restoreId = createRestoreDevice(db, vaultId);
+      const { id: restoreId } = createRestoreDevice(db, vaultId);
 
       const res = handleRevokeDevice(
         db,
@@ -715,10 +716,7 @@ Deno.test({
     try {
       const db = openDb(dataDir);
       const { vaultId } = createVault(db);
-      const restoreId = createRestoreDevice(db, vaultId);
-      const row = db.prepare("SELECT token FROM devices WHERE id = ?").get(restoreId) as {
-        token: string;
-      };
+      const { id: restoreId, token } = createRestoreDevice(db, vaultId);
 
       const res = await handleRenameDevice(
         db,
@@ -728,7 +726,7 @@ Deno.test({
           `http://localhost/vaults/${vaultId}/devices/${restoreId}/name`,
           "PUT",
           { name: "My laptop" },
-          row.token,
+          token,
         ),
       );
       assertEquals(res.status, 403);

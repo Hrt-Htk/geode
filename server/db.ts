@@ -19,11 +19,17 @@ function readMigrations(migrationsDir: string): Array<{ num: number; path: strin
   return migrations;
 }
 
+const copiedOnOpen = new WeakSet<Database>();
+
+export function copiedBeforeMigration(db: Database): boolean {
+  return copiedOnOpen.has(db);
+}
+
 /** VACUUM INTO a copy of the database, so a migration that turns out wrong can be
  * rolled back straight after an update. Written beside the database with its mode,
  * then renamed over the previous copy: device tokens are in this file, and a crash
  * mid-copy must not destroy the copy from the last migrating start. */
-function copyBeforeMigration(db: Database, dbPath: string): void {
+export function copyBeforeMigration(db: Database, dbPath: string): void {
   const dir = dbPath.slice(0, dbPath.lastIndexOf("/"));
   const copy = `${dir}/${PRE_MIGRATION_COPY}`;
   const tmp = `${copy}.tmp`;
@@ -74,7 +80,10 @@ function runMigrations(db: Database, migrationsDir: string, dbPath: string): voi
 
   const pending = migrations.filter((m) => m.num > current);
   // A fresh database holds nothing worth keeping.
-  if (pending.length > 0 && current > 0) copyBeforeMigration(db, dbPath);
+  if (pending.length > 0 && current > 0) {
+    copyBeforeMigration(db, dbPath);
+    copiedOnOpen.add(db);
+  }
 
   for (const mig of pending) {
     const sql = Deno.readTextFileSync(mig.path);

@@ -1,5 +1,6 @@
 import { blobRoutes } from "../../../server/blob-routes.ts";
 import { openDb } from "../../../server/db.ts";
+import { hashDeviceToken } from "../../../server/auth.ts";
 import { assertEquals } from "@std/assert";
 import { blake3 } from "@noble/hashes/blake3";
 import { makeTempDataDir, removeTempDir } from "../../helpers/temp-dir.ts";
@@ -30,7 +31,7 @@ function setupDevice(
     deviceId,
     vaultId,
     "test-device",
-    token,
+    hashDeviceToken(token),
   );
 
   return { vaultId, token };

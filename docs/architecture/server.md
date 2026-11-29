@@ -99,7 +99,7 @@ CREATE TABLE devices (
   id             TEXT PRIMARY KEY,
   vault_id       TEXT NOT NULL REFERENCES vaults(id) ON DELETE CASCADE,
   name           TEXT NOT NULL,
-  token          TEXT NOT NULL UNIQUE,  -- 32 bytes base64url; a revoked device gets 'revoked:<uuid>'
+  token          TEXT NOT NULL UNIQUE,  -- 'sha256:<64 hex>' of the 32-byte base64url token; revoked gets 'revoked:<uuid>'
   last_seen_at   INTEGER DEFAULT 0,     -- 005 (010 dropped the original last_seen column)
   plugin_version TEXT DEFAULT '',       -- 006
   is_restore     INTEGER DEFAULT 0,     -- 011/016: the retired trash-restore device: hidden everywhere
@@ -149,7 +149,10 @@ before the first pending migration of a start, `db.ts` writes a `VACUUM INTO` co
 `before-migration.sqlite` beside it, then applies every pending migration as usual.
 
 - **Nothing pending, nothing copied.** Most updates have no migration, and a first start on an empty
-data dir holds nothing worth keeping (`schema_version` unread, so 0). No file is touched.
+data dir holds nothing worth keeping (`schema_version` unread, so 0). No file is touched. Startup
+device-token hashing (`auth.ts`) also takes one copy before hashing any pre-existing plaintext rows
+when no SQL migration already copied on that start, guarded by `_meta.tokens_migrating` so a
+crash-recovery restart does not overwrite it.
 - **One copy per migrating start**, taken before the first pending migration, not one per migration.
 - **Only the latest one.** The copy goes to `before-migration.sqlite.tmp` and is renamed over the
 previous copy, because `VACUUM INTO` refuses an existing target; a crash mid-copy leaves the previous
@@ -527,7 +530,7 @@ boxes would not see each other live.
 
 | File | Responsibility |
 | --- | --- |
-| `main.ts` | startup: DB open, startup purge + re-key blob recovery, HTTP/WS dispatch |
+| `main.ts` | startup: DB open, token-hash migration, startup purge + re-key blob recovery, HTTP/WS dispatch |
 | `args.ts` | argv parsing: the three flags, `GEODE_ADMIN_TOKEN` `sha256:` format validation, and a refusal (exit 64) for anything else |
 | `db.ts` | open + migrate, prepared query helpers (`insertVersion`, `getHeadsAfter`, `getVersionChain`, `getReplaySince`, …) |
 | `routes.ts` | vault data routes + the route table |
@@ -539,7 +542,7 @@ boxes would not see each other live.
 | `ws-receive.ts` | the per-connection receive queue: buffering, the overflow close, `recv()` |
 | `env.ts` | `envNum`, the guarded integer env read shared by the knobs |
 | `ws-types.ts` | hub types, `rowToVersion`, buffer/queue limits |
-| `auth.ts` | token lookup (one `devices`-`vaults` join per request, no cache), admin token compare (plain or `sha256:<hex>`), bearer/subprotocol parsing |
+| `auth.ts` | SHA-256 (`@noble/hashes/sha2`) device-token hashing + startup migration, token lookup (one `devices`-`vaults` join per request, no cache), admin token compare (plain or `sha256:<hex>`), bearer/subprotocol parsing |
 | `http-helpers.ts` | `requireDevice`, `adminGate` (ours or a dedicated header), `withCors` + the header allowlist, JSON responses, client IP, capped body/JSON readers |
 | `rate-limit.ts` | admin-token failure window (5 failures / 15 min per IP) |
 | `kdf-bounds.ts` | the Argon2 band a client may install (ops 1 to 10, mem 8 MiB to 1 GiB) |
@@ -559,8 +562,11 @@ boxes would not see each other live.
 
 ### Token model
 
-- **Device tokens**: 32 random bytes, base64url. `devices.token UNIQUE`. Bearer auth for every data
-  route and for the WS subprotocol.
+- **Device tokens**: 32 random bytes, base64url, returned once at device creation; the server stores
+  only `sha256:<64 lowercase hex>` in `devices.token` (`UNIQUE`). Bearer auth for every data route
+  and for the WS subprotocol. Pre-existing plaintext rows are hashed in place at startup
+  (`migrateDeviceTokens`), row by row and idempotently (rows matching `sha256:<64 hex>` or `revoked:`
+  are skipped), followed by `VACUUM` and a WAL checkpoint.
 - **Admin token**: one secret, read only from `GEODE_ADMIN_TOKEN` (#680 L-4 removed the dev flag: a
   command-line value is world-readable in `/proc/<pid>/cmdline`, and the unit feeds it from a 600
   root:root `EnvironmentFile` instead). It accepts either `sha256:<64 lowercase hex>` (default for
@@ -620,10 +626,10 @@ boxes would not see each other live.
 
 ### Validation flow
 
-- HTTP: parse `Authorization: Bearer …`, look the token up in `devices` joined to `vaults` (one
-  indexed read per request, nothing cached), resolve `device_id` and `vault_id`, reject when the
-  route's `:vaultId` does not match.
-- WS: parse `Sec-WebSocket-Protocol: bearer.<token>`, same lookup, close 1008 on failure.
+- HTTP: parse `Authorization: Bearer …`, hash with SHA-256 (`@noble/hashes/sha2`, `sha256:<hex>`), look the
+  hash up in `devices` joined to `vaults` (one indexed read per request, nothing cached), resolve
+  `device_id` and `vault_id`, reject when the route's `:vaultId` does not match.
+- WS: parse `Sec-WebSocket-Protocol: bearer.<token>`, same hash + lookup, close 1008 on failure.
 
 ### Revocation
 
@@ -790,8 +796,8 @@ own files.
 publishes nothing, so only a front reaches it (§11). `--host` defaults to `0.0.0.0` when the server is
 run by hand too (§1).
 
-**Data**: `./data` next to `compose.yaml`, owned by uid 1993 (§11). It holds the SQLite database, so it
-holds device tokens.
+**Data**: `./data` next to `compose.yaml`, owned by uid 1993 (§11). It holds the SQLite database
+(device tokens are stored as SHA-256 hashes only).
 
 ---
 
@@ -822,7 +828,7 @@ Docker: no clone, no build.
 - **Hardening** restates the old systemd unit's, as container options: uid 1993 on a read-only rootfs,
   `/tmp` on a tmpfs, `cap_drop: ALL`, `no-new-privileges`, `nofile` 65536. `./data` must belong to
   uid 1993 and be 0700 (compose creates it as root, which is the first start's failure; the database
-  holds device tokens) and SMB/CIFS shares do not work: the blob store hard-links inside a vault's
+  stores SHA-256 device-token hashes) and SMB/CIFS shares do not work: the blob store hard-links inside a vault's
   directory. No curl in the image, so the healthcheck
   is `deno eval`.
 - **The admin token** is `GEODE_ADMIN_TOKEN` in `.env`, required by compose and read from the

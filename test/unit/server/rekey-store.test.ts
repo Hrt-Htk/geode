@@ -1,4 +1,5 @@
 import { openDb } from "../../../server/db.ts";
+import { hashDeviceToken } from "../../../server/auth.ts";
 import {
   getCurrentHeadVersion,
   getHeadsAfter,
@@ -53,7 +54,7 @@ function createDevice(db: Database, vaultId: string): { deviceId: string; token:
     deviceId,
     vaultId,
     "test-device",
-    token,
+    hashDeviceToken(token),
   );
   return { deviceId, token };
 }

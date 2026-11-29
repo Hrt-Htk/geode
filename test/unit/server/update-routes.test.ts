@@ -1,5 +1,6 @@
 import { assert, assertEquals } from "@std/assert";
 import { openDb } from "../../../server/db.ts";
+import { hashDeviceToken } from "../../../server/auth.ts";
 import { updateRoutes } from "../../../server/update-routes.ts";
 import { makeTempDataDir, removeTempDir } from "../../helpers/temp-dir.ts";
 
@@ -38,7 +39,7 @@ function setup(): Harness {
     deviceId,
     vaultId,
     "test-device",
-    token,
+    hashDeviceToken(token),
   );
   return {
     dataDir,

@@ -9,7 +9,12 @@ import { vaultRoutes } from "./routes.ts";
 import { log } from "./log.ts";
 import { getHub } from "./ws.ts";
 import { attachRemoteAddr, withCors } from "./http-helpers.ts";
-import { parseSubprotocolBearer, touchDeviceLastSeen, validateToken } from "./auth.ts";
+import {
+  migrateDeviceTokens,
+  parseSubprotocolBearer,
+  touchDeviceLastSeen,
+  validateToken,
+} from "./auth.ts";
 import { parseArgs } from "./args.ts";
 
 function badArgs(message: string): never {
@@ -34,6 +39,7 @@ async function main(): Promise<void> {
   await Deno.mkdir(dataDir, { recursive: true });
 
   const db = openDb(dataDir);
+  migrateDeviceTokens(db, `${dataDir}/geode.db`);
 
   recoverRekeyBlobs(db, dataDir);
 

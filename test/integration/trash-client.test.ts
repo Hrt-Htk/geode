@@ -1,4 +1,5 @@
 import { insertVersion, openDb } from "../../server/db.ts";
+import { hashDeviceToken } from "../../server/auth.ts";
 import { TRASH_RETENTION_DAYS } from "../../server/compaction.ts";
 import { trashHead } from "../../server/trash-db.ts";
 import { vaultRoutes } from "../../server/routes.ts";
@@ -28,7 +29,7 @@ function seedVaultDevice(
   ).run(vaultId, "test-vault", new Uint8Array(salt), Date.now());
   db.prepare(
     `INSERT INTO devices(id, vault_id, name, token) VALUES(?, ?, ?, ?)`,
-  ).run(deviceId, vaultId, "test-device", token);
+  ).run(deviceId, vaultId, "test-device", hashDeviceToken(token));
   return { vaultId, deviceId, token };
 }
 

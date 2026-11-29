@@ -1,5 +1,6 @@
 import { assert, assertEquals } from "@std/assert";
 import { insertVersion, openDb } from "../../../server/db.ts";
+import { hashDeviceToken } from "../../../server/auth.ts";
 import { vaultRoutes } from "../../../server/routes.ts";
 import { getTrashedHead, trashHead } from "../../../server/trash-db.ts";
 import { makeTempDataDir, removeTempDir } from "../../helpers/temp-dir.ts";
@@ -28,7 +29,7 @@ function setup(
     deviceId,
     vaultId,
     "test-device",
-    token,
+    hashDeviceToken(token),
   );
   return { vaultId, deviceId, token };
 }

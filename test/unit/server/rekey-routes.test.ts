@@ -1,4 +1,5 @@
 import { type Database, insertVersion, openDb } from "../../../server/db.ts";
+import { hashDeviceToken } from "../../../server/auth.ts";
 import { vaultRoutes } from "../../../server/routes.ts";
 import { blobRoutes } from "../../../server/blob-routes.ts";
 import { VaultHub } from "../../../server/ws.ts";
@@ -57,7 +58,7 @@ function setup(): Setup {
     "dev1",
     vaultId,
     "test-device",
-    token,
+    hashDeviceToken(token),
   );
   const otherVaultId = crypto.randomUUID();
   const otherToken = `tok-${crypto.randomUUID()}`;
@@ -73,7 +74,7 @@ function setup(): Setup {
     "dev2",
     otherVaultId,
     "other-device",
-    otherToken,
+    hashDeviceToken(otherToken),
   );
   return { db, dataDir, vaultId, token, otherVaultId, otherToken };
 }

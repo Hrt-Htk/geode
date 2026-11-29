@@ -16,6 +16,7 @@ import { b64decode } from "../../core/protocol.ts";
 import { makeRekeyClient, putVaultAuth } from "../../plugin/plumbing/rekey-client.ts";
 import { type RekeyProgress, runRekey } from "../../plugin/sync/rekey-run.ts";
 import { memoryCursor, pair, TEST_KDF, TestPlugin } from "../two-vault-driver.ts";
+import { hashDeviceToken } from "../../server/auth.ts";
 
 const FAST = TEST_KDF;
 
@@ -62,7 +63,7 @@ function addDevice(
     id,
     vaultId,
     name,
-    token,
+    hashDeviceToken(token),
   );
   return { id, token };
 }

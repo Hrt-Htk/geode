@@ -11,6 +11,7 @@ import { hashPathHex } from "../../../core/hash.ts";
 import { setTransportHttp, type TransportHttpFn } from "../../../plugin/sync/http-client.ts";
 import { withVaultIdentity } from "../../../plugin/plumbing/settings-types.ts";
 import { toArrayBuffer } from "../../../plugin/plumbing/bytes.ts";
+import { hashDeviceToken } from "../../../server/auth.ts";
 
 // #701: a rejoin over an old copy. The device joins again with its old state still in
 // place (a new device token, the months old folder untouched), the server has since
@@ -109,7 +110,7 @@ function rejoinDevice(B: TestPlugin, server: TestServer, vaultId: string): strin
     deviceId,
     vaultId,
     "device-B-rejoin",
-    token,
+    hashDeviceToken(token),
   );
   // The wizard's join writes the identity through `withVaultIdentity` (flows.ts), then runs
   // the rebuild, so the marker is already dropped when the rebuild starts.
@@ -564,7 +565,7 @@ Deno.test({
         otherDevice,
         otherVault,
         "device-B-other",
-        token,
+        hashDeviceToken(token),
       );
       B.pluginSettings = withVaultIdentity(B.pluginSettings, {
         vaultId: otherVault,

@@ -6,6 +6,7 @@
 import { assert, assertEquals } from "@std/assert";
 import type { Database } from "@db/sqlite";
 import { insertVersion, openDb } from "../../../server/db.ts";
+import { hashDeviceToken } from "../../../server/auth.ts";
 import { handlePurgeAll, handlePurgeExpired, handlePurgeOne } from "../../../server/trash.ts";
 import { purgeExpiredTrash, trashHead } from "../../../server/trash-db.ts";
 import { runCompaction, TRASH_RETENTION_DAYS } from "../../../server/compaction.ts";
@@ -38,7 +39,7 @@ function createDevice(db: Database, vaultId: string): { deviceId: string; token:
     deviceId,
     vaultId,
     "test-device",
-    token,
+    hashDeviceToken(token),
   );
   return { deviceId, token };
 }

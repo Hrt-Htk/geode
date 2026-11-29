@@ -1,4 +1,5 @@
 import { type Database, getHeadsAfter, insertVersion, openDb } from "../../../server/db.ts";
+import { hashDeviceToken } from "../../../server/auth.ts";
 import { vaultRoutes } from "../../../server/routes.ts";
 import { assert, assertEquals } from "@std/assert";
 import { makeTempDataDir, removeTempDir } from "../../helpers/temp-dir.ts";
@@ -23,7 +24,7 @@ function ensureVaultAndDevice(db: Database, vaultId: string, deviceId: string): 
     deviceId,
     vaultId,
     "test-device",
-    "test-token",
+    hashDeviceToken("test-token"),
   );
 }
 

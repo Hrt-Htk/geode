@@ -266,9 +266,7 @@ Deno.test({
       );
       assertEquals(trashCount(server, vaultId), 0, "a rename-closed name is never trashed");
 
-      const token = (server.db
-        .prepare("SELECT token FROM devices WHERE vault_id = ? LIMIT 1")
-        .get(vaultId) as { token: string }).token;
+      const token = A.pluginSettings.deviceToken;
       const restore = await vaultRoutes(server.db, null, server.dataDir)(
         new Request(
           `http://localhost/vaults/${vaultId}/trash/${hashPathHex(mac, "a.md")}/restore`,

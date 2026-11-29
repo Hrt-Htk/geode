@@ -3,6 +3,7 @@ import { fsUsage } from "../../../server/fs-usage.ts";
 import { putBlob } from "../../../server/blobs.ts";
 import { measureVault } from "../../../server/vault-budget.ts";
 import { openDb } from "../../../server/db.ts";
+import { hashDeviceToken } from "../../../server/auth.ts";
 import { vaultRoutes } from "../../../server/routes.ts";
 import { makeTempDataDir, removeTempDir } from "../../helpers/temp-dir.ts";
 
@@ -24,7 +25,7 @@ function setup(db: ReturnType<typeof openDb>): { vaultId: string; token: string 
     deviceId,
     vaultId,
     "test-device",
-    token,
+    hashDeviceToken(token),
   );
   return { vaultId, token };
 }

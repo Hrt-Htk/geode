@@ -8,6 +8,7 @@ import {
   handleTrashContent,
 } from "../../../server/trash.ts";
 import { getCurrentHeadVersion, insertVersion, openDb } from "../../../server/db.ts";
+import { hashDeviceToken } from "../../../server/auth.ts";
 import {
   getTrashedHead,
   getVersionRecord,
@@ -47,7 +48,7 @@ function createDevice(db: Database, vaultId: string): { deviceId: string; token:
     deviceId,
     vaultId,
     "test-device",
-    token,
+    hashDeviceToken(token),
   );
   return { deviceId, token };
 }
