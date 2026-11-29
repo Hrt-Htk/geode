@@ -5,7 +5,15 @@
 // in-flight writes before it deletes.
 
 import { assertEquals } from "@std/assert";
-import { openSessionState } from "../../../plugin/session.ts";
+import { openSessionState, writePluginDataFile } from "../../../plugin/session.ts";
+import {
+  clearLog,
+  getRecentLog,
+  log,
+  RECENT_LOG_FILE,
+  startLogPersistence,
+  stopLogPersistence,
+} from "../../../plugin/plumbing/log.ts";
 import { leaveVault } from "../../../plugin/plumbing/vault-lock.ts";
 import { DEFAULT_SETTINGS } from "../../../plugin/plumbing/settings-types.ts";
 
@@ -117,4 +125,31 @@ Deno.test("leaveVault - the leave drains the state writes its own teardown start
     false,
     "sync-cursor.json must be gone after the leave",
   );
+});
+
+Deno.test("leaveVault - drains log warn from failed revoke and removes recent-log.jsonl", async () => {
+  const files = new Map<string, Uint8Array>();
+  const host = makeHost(files);
+  clearLog();
+  try {
+    await startLogPersistence({
+      read: () => Promise.resolve(files.get(RECENT_LOG_FILE) ?? null),
+      write: (bytes) => writePluginDataFile(host, RECENT_LOG_FILE, bytes),
+    });
+    log.warn("pre-leave warn");
+    // Pending 2 s timer is also armed when leaveVault runs
+    log.info("pending info before leave");
+
+    await leaveVault(host);
+
+    assertEquals(
+      files.has(RECENT_LOG_FILE),
+      false,
+      "recent-log.jsonl must be gone after the leave",
+    );
+    assertEquals(getRecentLog(), [], "ring must be cleared after the leave");
+  } finally {
+    stopLogPersistence();
+    clearLog();
+  }
 });

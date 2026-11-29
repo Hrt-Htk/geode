@@ -4,7 +4,7 @@
 import { checkVerifier, deriveKeys, type VaultKeys } from "../../core/crypto.ts";
 import { b64decode } from "../../core/protocol.ts";
 import { compareSemVer } from "../../core/version.ts";
-import { formatError, log } from "./log.ts";
+import { clearLog, formatError, log, RECENT_LOG_FILE } from "./log.ts";
 import {
   clearKeyCache,
   isCacheValid,
@@ -159,9 +159,17 @@ export async function leaveVault(host: VaultLockHost): Promise<void> {
   } catch {
     log.warn("server revoke failed during leave vault, continuing locally", { serverUrl, vaultId });
   }
+  clearLog();
+  await awaitStateWrites();
 
   for (
-    const name of ["local-files.json", "sync-cursor.json", "activity-log.json", "rekey-cursor.json"]
+    const name of [
+      "local-files.json",
+      "sync-cursor.json",
+      "activity-log.json",
+      "rekey-cursor.json",
+      RECENT_LOG_FILE,
+    ]
   ) {
     try {
       await host.app.vault.adapter.remove(host.pluginDataPath(name));

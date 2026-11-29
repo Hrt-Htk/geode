@@ -16,7 +16,8 @@ Most of the code lives here. Target ceiling per file is 300 code lines; the hard
 
 ```
 onload
-  ├─ load settings (shallow merge over DEFAULT_SETTINGS)
+  ├─ load settings (shallow merge over DEFAULT_SETTINGS) and debug console gate
+  ├─ restore recent log (recent-log.jsonl, last 10 min) and emit "--- restarted ---" if any restored
   ├─ read the re-key cursor, activity log, last-backup stamp (all plain JSON)
   ├─ delete the legacy in-vault key cache (#534)
   ├─ register commands, status bar, settings tab, file menu, conflict counter
@@ -108,6 +109,7 @@ cursor, and `state-persistence.ts` mirrors them to JSON files in the plugin data
 | `sync-cursor.json` | `last_seen_seq` + `last_backup_at` (plus a fixed `vault_id: "default"`), and `in_flight_apply` while a write of downloaded or merged bytes is in flight (#59) |
 | `activity-log.json` | the per-device activity log behind the activity modal |
 | `rekey-cursor.json` | resume cursor of an open re-key run (#559) |
+| `recent-log.jsonl` | last 10 minutes (max 2000) of Geode logs as JSON lines; warn/error immediate, info/debug 2 s batch |
 
 Rules:
 
@@ -802,7 +804,7 @@ retention floor (#677, `../ops/trash-soft-delete.md` §5).
 | `plumbing/settings-types.ts` | `PluginSettings`, defaults, new-vault params, `isSyncable`, category mapping |
 | `plumbing/state.ts`, `state-persistence.ts` | in-memory rows + cursor, JSON persistence, throttle |
 | `plumbing/vault-lock.ts`, `key-cache.ts` | unlock/lock/leave, key cache |
-| `plumbing/log.ts`, `commands.ts`, `atomic-write.ts`, `bytes.ts`, `errors.ts` | log ring buffer, palette commands, file helpers |
+| `plumbing/log.ts`, `commands.ts`, `atomic-write.ts`, `bytes.ts`, `errors.ts` | log ring buffer and 10-min JSONL persistence, palette commands, file helpers |
 | `plumbing/http-platform.ts`, `scheme.ts`, `server-address.ts`, `server-host.ts` (`ui/`) | transport selection, URL schemes/host handling |
 | `plumbing/window.ts` | `windowGlobal`: the renderer's window for timers and the default transport (popout windows need it; Deno tests only have `self`) |
 | `plumbing/provisioning-client.ts`, `rekey-client.ts`, `trash-client.ts`, `storage-client.ts`, `scope-pending.ts` | server calls outside the sync core |

@@ -269,7 +269,7 @@ export async function connectPhone(opts: PhoneObsidianOptions = {}): Promise<Pho
         await app.plugins.disablePlugin("geode");
         ${
         process.env.GEODE_PHONE_RESET === "1"
-          ? `for (const _f of ["sync-cursor.json", "local-files.json"]) {
+          ? `for (const _f of ["sync-cursor.json", "local-files.json", "recent-log.jsonl"]) {
                  try { if (await app.vault.adapter.exists(_geodeDir + "/" + _f)) await app.vault.adapter.remove(_geodeDir + "/" + _f); } catch (_e) {}
                }`
           : ""

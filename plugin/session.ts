@@ -175,8 +175,12 @@ export function writeActivityFile(host: SyncSessionHost, json: string): void {
 }
 
 /** #559: the re-key cursor file rides the same device-gated state writer. */
-export function writePluginDataFile(host: SyncSessionHost, name: string, bytes: Uint8Array): void {
-  void writeStateFile(host, host.pluginDataPath(name), bytes);
+export function writePluginDataFile(
+  host: SyncSessionHost,
+  name: string,
+  bytes: Uint8Array,
+): Promise<void> {
+  return writeStateFile(host, host.pluginDataPath(name), bytes);
 }
 
 export async function readActivityFile(host: SyncSessionHost): Promise<string | null> {

@@ -144,6 +144,14 @@ docker compose logs --no-log-prefix geode | jq 'select(.level=="error")'
 A ring of the last 2000 entries, fed by the shared sink registry in `core/log.ts`. Console output is
 off unless the Developer console toggle is on; the ring is what the Logs page renders.
 
+To survive crashes and forced restarts, the ring is also persisted to `recent-log.jsonl` in the
+plugin data dir via the device-gated state writer (`writePluginDataFile`): `warn`/`error` entries
+flush immediately, `info`/`debug` entries flush in a 2 s trailing batch, and `onunload` /
+`visibilitychange` (`hidden`) flush pending lines. Both loads and writes prune to the last 10 minutes
+from now (capped at 2000 entries); when saved entries are restored on startup, an `info` entry
+`"--- restarted ---"` marks the boundary. `leaveVault` clears the ring and removes `recent-log.jsonl`
+after pending writes drain.
+
 ```ts
 log.debug|info|warn|error(msg, fields?): void   // emit
 subscribeLog(fn): () => void                    // live tail for the Logs section
