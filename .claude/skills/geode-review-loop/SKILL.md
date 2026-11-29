@@ -16,6 +16,8 @@ review pass.**
 
 ## Loop
 
+Before build, `lean-code-reviewer` also runs on any non-trivial plan.
+
 1. **worker**: implements against a red test. Hand it a real chunk, not line-edits.
 2. **reviewer**: correctness pass (checklist below). Blocks on any real bug.
 3. **lean-code-reviewer**: read-only Rule 5 pass (abstraction-used-once, dead code, duplication,
