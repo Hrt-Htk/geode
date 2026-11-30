@@ -5,11 +5,26 @@
 // in-flight writes before it deletes.
 
 import { assertEquals } from "@std/assert";
-import { openSessionState } from "../../../plugin/session.ts";
+import { FakeTime } from "@std/testing/time";
+import { openSessionState, writePluginDataFile } from "../../../plugin/session.ts";
+import {
+  clearLog,
+  getRecentLog,
+  log,
+  RECENT_LOG_FILE,
+  startLogPersistence,
+  stopLogPersistence,
+} from "../../../plugin/plumbing/log.ts";
+import { type HttpFn, setHttpImpl } from "../../../plugin/plumbing/provisioning-client.ts";
 import { leaveVault } from "../../../plugin/plumbing/vault-lock.ts";
 import { DEFAULT_SETTINGS } from "../../../plugin/plumbing/settings-types.ts";
 
 type Host = Parameters<typeof leaveVault>[0];
+
+const fetchHttp: HttpFn = async ({ url, method, headers, body }) => {
+  const res = await fetch(url, { method, headers, body });
+  return { status: res.status, text: await res.text() };
+};
 
 /** Every adapter op yields macrotasks. A state write (temp write + rename
  *  through the FS bridge) outlives the leave's revoke round trip, which is what
@@ -19,7 +34,10 @@ const slow = async (ticks: number) => {
   for (let i = 0; i < ticks; i++) await tick();
 };
 
-function makeAdapter(files: Map<string, Uint8Array>) {
+function makeAdapter(
+  files: Map<string, Uint8Array>,
+  onWriteBinary?: (path: string) => Promise<void>,
+) {
   return {
     readBinary: async (path: string): Promise<ArrayBuffer> => {
       await tick();
@@ -28,6 +46,7 @@ function makeAdapter(files: Map<string, Uint8Array>) {
       return data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
     },
     writeBinary: async (path: string, data: Uint8Array): Promise<void> => {
+      await onWriteBinary?.(path);
       await slow(3);
       files.set(path, new Uint8Array(data));
     },
@@ -45,7 +64,10 @@ function makeAdapter(files: Map<string, Uint8Array>) {
   };
 }
 
-function makeHost(files: Map<string, Uint8Array>): Host {
+function makeHost(
+  files: Map<string, Uint8Array>,
+  onWriteBinary?: (path: string) => Promise<void>,
+): Host {
   return {
     keys: null,
     isUnlocked: true,
@@ -69,7 +91,7 @@ function makeHost(files: Map<string, Uint8Array>): Host {
     },
     manifest: { version: "0.0.0" },
     app: {
-      vault: { adapter: makeAdapter(files), configDir: ".obsidian" },
+      vault: { adapter: makeAdapter(files, onWriteBinary), configDir: ".obsidian" },
       workspace: { onLayoutReady: () => {} },
       saveLocalStorage: () => {},
       loadLocalStorage: () => null,
@@ -117,4 +139,91 @@ Deno.test("leaveVault - the leave drains the state writes its own teardown start
     false,
     "sync-cursor.json must be gone after the leave",
   );
+});
+
+Deno.test("leaveVault - drains log warn from failed revoke and removes recent-log.jsonl", async () => {
+  const files = new Map<string, Uint8Array>();
+  let recentStarted!: () => void;
+  const recentStartedPromise = new Promise<void>((r) => {
+    recentStarted = r;
+  });
+  let releaseRecent!: () => void;
+  const recentGate = new Promise<void>((r) => {
+    releaseRecent = r;
+  });
+  const host = makeHost(files, async (path) => {
+    if (path.startsWith(RECENT_LOG_FILE)) {
+      recentStarted();
+      await recentGate;
+    }
+  });
+  clearLog();
+  try {
+    await startLogPersistence({
+      read: () => Promise.resolve(files.get(RECENT_LOG_FILE) ?? null),
+      write: (bytes) => writePluginDataFile(host, RECENT_LOG_FILE, bytes),
+    });
+
+    let leaveResolved = false;
+    const leavePromise = leaveVault(host).then(() => {
+      leaveResolved = true;
+    });
+    await recentStartedPromise;
+    await slow(15);
+    assertEquals(leaveResolved, false, "leaveVault must drain recent-log write before resolving");
+
+    releaseRecent();
+    await leavePromise;
+    await slow(10);
+
+    assertEquals(
+      files.has(RECENT_LOG_FILE),
+      false,
+      "recent-log.jsonl must be gone after the leave",
+    );
+    assertEquals(getRecentLog(), [], "ring must be cleared after the leave");
+  } finally {
+    releaseRecent?.();
+    stopLogPersistence();
+    clearLog();
+  }
+});
+
+Deno.test("leaveVault - cancels armed 2s log timer when revoke succeeds so file is not recreated", async () => {
+  const files = new Map<string, Uint8Array>();
+  const host = makeHost(files);
+  host.pluginSettings.serverUrl = "https://geode.example";
+  const time = new FakeTime(1_700_000_000_000);
+  setHttpImpl(() => Promise.resolve({ status: 200, text: "{}" }));
+  clearLog();
+  try {
+    await startLogPersistence({
+      read: () => Promise.resolve(files.get(RECENT_LOG_FILE) ?? null),
+      write: (bytes) => writePluginDataFile(host, RECENT_LOG_FILE, bytes),
+    });
+    log.info("pending info before leave");
+
+    let done = false;
+    const leaveDone = leaveVault(host).then(() => {
+      done = true;
+    });
+    while (!done) {
+      await time.runMicrotasks();
+      if (!done) await time.tickAsync(1);
+    }
+    await leaveDone;
+
+    assertEquals(files.has(RECENT_LOG_FILE), false);
+    await time.tickAsync(3_000);
+    assertEquals(
+      files.has(RECENT_LOG_FILE),
+      false,
+      "cancelled 2s timer must not recreate recent-log.jsonl after leave",
+    );
+  } finally {
+    setHttpImpl(fetchHttp);
+    stopLogPersistence();
+    clearLog();
+    time.restore();
+  }
 });

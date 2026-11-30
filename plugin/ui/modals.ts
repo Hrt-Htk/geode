@@ -30,6 +30,11 @@ import type { StatusBar } from "./statusbar.ts";
 import type { SyncStatusInput } from "./sync-status.ts";
 import { openDevicesView as openDevicesViewModal } from "./devices-view.ts";
 import { relativeTime } from "./trash-format.ts";
+import { RekeyModal } from "./rekey-modal.ts";
+import type { RekeyKind } from "./rekey-modal-logic.ts";
+import { makeRekeyCursorStore } from "../plumbing/rekey-cursor-store.ts";
+import { finishRekey, type VaultLockHost } from "../plumbing/vault-lock.ts";
+import { writePluginDataFile } from "../session.ts";
 
 /** #583: a window opened at one name, optionally capped at a version. */
 type HistoryOpen = { path: string; pathHash?: string; ceiling?: number };
@@ -302,4 +307,37 @@ function onVaultConfigured(host: ModalsHost): void {
   host.setupWizardModal?.close();
   host.setupWizardModal = null;
   host.settingTab?.refresh();
+}
+
+// #559: change-passphrase / re-key modal, entered from the Vault and
+// Advanced settings rows. An open cursor reopens the run paused.
+export function openRekeyModal(
+  host: VaultLockHost & { rekeyInProgress: boolean; app: App },
+  kind: RekeyKind,
+): void {
+  if (!host.isUnlocked || !host.keys) return;
+  const store = makeRekeyCursorStore(
+    (bytes) => {
+      void writePluginDataFile(host, "rekey-cursor.json", bytes);
+    },
+    host.rekeyCursor,
+  );
+  new RekeyModal(
+    host.app,
+    {
+      settings: () => host.pluginSettings,
+      keys: () => host.keys,
+      isMobile: host.isMobile,
+      cursor: () => store,
+      finishRekey: async (newKeys, params, verifierB64) => {
+        await finishRekey(host, newKeys, params, verifierB64);
+        // The re-key is over for this device: its next hello_ack is "ok",
+        // and the flag must not trigger a second session restart.
+        host.rekeyInProgress = false;
+        host.rekeyCursor = null;
+        host.settingTab?.refresh();
+      },
+    },
+    kind,
+  ).open();
 }

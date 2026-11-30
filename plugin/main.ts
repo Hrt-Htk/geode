@@ -10,11 +10,21 @@ import {
   openHistoryModal,
   openMassDeleteReview,
   openPassphraseModal,
+  openRekeyModal,
   openSettingsTab,
   openTrashModal,
   startSetupWizard,
 } from "./ui/modals.ts";
-import { formatError, getRecentLog, log, setDebugLogging } from "./plumbing/log.ts";
+import {
+  flushLogPersistence,
+  formatError,
+  getRecentLog,
+  log,
+  RECENT_LOG_FILE,
+  setDebugLogging,
+  startLogPersistence,
+  stopLogPersistence,
+} from "./plumbing/log.ts";
 import { compareSemVer } from "../core/version.ts";
 import { ServerUpdate } from "./ui/server-update.ts";
 import { PluginReleaseController } from "./ui/plugin-releases.ts";
@@ -50,7 +60,6 @@ import { windowGlobal } from "./plumbing/window.ts";
 import {
   disposeRuntime,
   enterRekeyLockedState,
-  finishRekey,
   leaveVault,
   lockVault,
   restartUnlockedSession,
@@ -68,11 +77,10 @@ import {
   writeActivityFile,
   writePluginDataFile,
 } from "./session.ts";
-import { makeRekeyCursorStore, readRekeyCursor } from "./plumbing/rekey-cursor-store.ts";
+import { readRekeyCursor } from "./plumbing/rekey-cursor-store.ts";
 import type { RekeyCursor } from "./sync/rekey-run.ts";
 import type { MassDeleteHold } from "./sync/mass-delete-hold.ts";
 import { notifyMassDeleteHold } from "./ui/mass-delete-modal.ts";
-import { RekeyModal } from "./ui/rekey-modal.ts";
 import type { RekeyKind } from "./ui/rekey-modal-logic.ts";
 import { readLastBackupAt } from "./plumbing/state-persistence.ts";
 import { removeLegacyKeyCacheFile } from "./plumbing/key-cache.ts";
@@ -137,6 +145,15 @@ export default class GeodePlugin extends Plugin {
 
   async onload(): Promise<void> {
     await this.loadSettings();
+    setDebugLogging(this.pluginSettings.debugLogging);
+    await startLogPersistence({
+      read: () => this.app.vault.adapter.readBinary(this.pluginDataPath(RECENT_LOG_FILE)),
+      write: (bytes) => writePluginDataFile(this, RECENT_LOG_FILE, bytes),
+      version: this.manifest.version,
+    });
+    this.registerDomEvent(document, "visibilitychange", () => {
+      if (document.visibilityState === "hidden") flushLogPersistence();
+    });
     this.rekeyCursor = await readRekeyCursor(
       (path) => this.app.vault.adapter.readBinary(path),
       this.pluginDataPath("rekey-cursor.json"),
@@ -154,7 +171,6 @@ export default class GeodePlugin extends Plugin {
       (path) => this.app.vault.adapter.readBinary(path),
       this.pluginDataPath("sync-cursor.json"),
     );
-    setDebugLogging(this.pluginSettings.debugLogging);
     // #534: the key cache moved out of the vault folder; delete the legacy in-vault copy.
     removeLegacyKeyCacheFile(
       (path) => this.app.vault.adapter.exists(this.pluginDataPath(path)),
@@ -192,6 +208,7 @@ export default class GeodePlugin extends Plugin {
     this.showStartupModal();
   }
   onunload(): void {
+    stopLogPersistence();
     this.activity?.flush();
     this.releases?.dispose();
     this.updater.dispose();
@@ -509,29 +526,7 @@ export default class GeodePlugin extends Plugin {
     return this.rekeyCursor !== null;
   }
   openRekeyModal(kind: RekeyKind): void {
-    if (!this.isUnlocked || !this.keys) return;
-    const store = makeRekeyCursorStore(
-      (bytes) => writePluginDataFile(this, "rekey-cursor.json", bytes),
-      this.rekeyCursor,
-    );
-    new RekeyModal(
-      this.app,
-      {
-        settings: () => this.pluginSettings,
-        keys: () => this.keys,
-        isMobile: this.isMobile,
-        cursor: () => store,
-        finishRekey: async (newKeys, params, verifierB64) => {
-          await finishRekey(this, newKeys, params, verifierB64);
-          // The re-key is over for this device: its next hello_ack is "ok",
-          // and the flag must not trigger a second session restart.
-          this.rekeyInProgress = false;
-          this.rekeyCursor = null;
-          this.settingTab?.refresh();
-        },
-      },
-      kind,
-    ).open();
+    openRekeyModal(this, kind);
   }
 
   // #440: setup wizard, tracked so the forgot flow can replace an open one.
