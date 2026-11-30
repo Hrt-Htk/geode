@@ -14,8 +14,7 @@ Deno.test("reconciler - mtime-drift check preserves a newer apply row that lande
     const path = "photo.bin";
     const v5Bytes = new Uint8Array(128 * 1024 + 1).fill(0x11);
     const v5Hash = blake3Hex(v5Bytes);
-    const v6Bytes = new Uint8Array(128 * 1024 + 1).fill(0x22);
-    const v6Hash = blake3Hex(v6Bytes);
+    const v6Hash = "v6-hash";
 
     vault.writeBinary(path, v5Bytes, { mtime: 2000 });
     state.upsertLocalFile({
@@ -38,7 +37,7 @@ Deno.test("reconciler - mtime-drift check preserves a newer apply row that lande
           state.upsertLocalFile({
             path,
             path_hash: "ph-photo",
-            size: v6Bytes.length,
+            size: v5Bytes.length,
             mtime: 3000,
             plaintext_hash: v6Hash,
             last_seen_version: 6,

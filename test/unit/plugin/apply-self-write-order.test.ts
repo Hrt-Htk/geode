@@ -1,6 +1,6 @@
 // #106: suppressSelfWrite must be armed inside recordedWrite's write callback (after
 // plaintextHashOf and beginWrite) so a multi-second hash never expires the 3 s TTL.
-import { assert, assertEquals } from "@std/assert";
+import { assertEquals } from "@std/assert";
 import { chunk } from "../../../core/chunker.ts";
 import { deriveKeys, encryptChunk, encryptMetadata } from "../../../core/crypto.ts";
 import { blake3Hex, hashPathHex } from "../../../core/hash.ts";
@@ -86,10 +86,6 @@ Deno.test("apply - arms suppressSelfWrite after expected hash and beginWrite, be
     await applyVersion(msg, deps);
 
     assertEquals(events, ["beginWrite", "suppressSelfWrite", "vaultWrite"]);
-    assert(
-      events.indexOf("beginWrite") < events.indexOf("suppressSelfWrite"),
-      `expected beginWrite before suppressSelfWrite, got: ${events.join(", ")}`,
-    );
   } finally {
     state.close();
   }

@@ -1,12 +1,11 @@
-import { isMarkdownPath, normalizeForHash } from "../../core/normalize.ts";
-import { blake3HexAsync } from "../../core/hash.ts";
+import { isMarkdownPath } from "../../core/normalize.ts";
 import { mapWithConcurrency } from "../../core/concurrency.ts";
 import { RENAME_MARKER } from "../../core/protocol.ts";
 import { toUint8Array } from "../plumbing/bytes.ts";
 import { log } from "../plumbing/log.ts";
 import { type LocalFileRow, StateDB } from "../plumbing/state.ts";
 import { enumerateDisk } from "./enumerate-disk.ts";
-import { diskPlaintextHash } from "./vault-io.ts";
+import { diskPlaintextHash, plaintextHashOf } from "./vault-io.ts";
 import { existsOnDisk, nextRenameId, type RenameLink } from "./commit.ts";
 import { type MassDeleteGuard, shouldHoldMassDelete } from "./mass-delete-hold.ts";
 import { windowGlobal } from "../plumbing/window.ts";
@@ -321,8 +320,7 @@ export class Reconciler {
     if (mtimeMatch) return;
 
     const raw = toUint8Array(await this.vault.adapter.readBinary(normPath));
-    const body = normalizeForHash(normPath, raw);
-    const hash = await blake3HexAsync(body);
+    const hash = await plaintextHashOf(normPath, raw);
     if (hash === local.plaintext_hash) {
       this.refreshMtimeIfUnchanged(normPath, local, stat.mtime);
       return;
