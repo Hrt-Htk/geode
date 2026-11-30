@@ -6,8 +6,8 @@ import {
 } from "../../core/protocol.ts";
 import { decryptMetadata, VaultKeys } from "../../core/crypto.ts";
 import { reassemble } from "../../core/reassemble.ts";
-import { blake3Hex, hashPathHex } from "../../core/hash.ts";
-import { detectMime, normalizeForHash } from "../../core/normalize.ts";
+import { hashPathHex } from "../../core/hash.ts";
+import { detectMime } from "../../core/normalize.ts";
 import { StateDB } from "../plumbing/state.ts";
 import { Transport } from "./transport.ts";
 import { commitFileBytes } from "./commit.ts";
@@ -16,6 +16,7 @@ import { renameHeadOf } from "./apply.ts";
 import { carryLocalEdit } from "./rename-carry.ts";
 import { countConflictFiles } from "./conflict-list.ts";
 import { MergeResult, orchestrateMerge, surfaceConflict } from "./merger.ts";
+import { plaintextHashOf } from "./vault-io.ts";
 import type { ActivityRecord } from "./activity-log.ts";
 import { toUint8Array } from "../plumbing/bytes.ts";
 import { log } from "../plumbing/log.ts";
@@ -375,7 +376,7 @@ export class ConflictHandler {
               path_hash: hashPathHex(keys.mac_key, p),
               size: merged.length,
               mtime: stat?.mtime ?? Date.now(),
-              plaintext_hash: blake3Hex(normalizeForHash(p, merged)),
+              plaintext_hash: await plaintextHashOf(p, merged),
               last_seen_version: parentVersion,
               chunk_hashes: [],
             });

@@ -69,11 +69,11 @@ export async function carryLocalEdit(
   // change (note.md to NOTE.MD) would flip markdown-ness and read that one file as two
   // contents; a real rename hashes each side under its own name, so a markdown-ness change
   // (x.md to x.canvas) is never the same bytes.
-  const destinationHash = atDestination === null ? null : plaintextHashOf(
+  const destinationHash = atDestination === null ? null : await plaintextHashOf(
     isCaseOnlyPath(from, to) ? from : to,
     atDestination,
   );
-  if (destinationHash !== null && destinationHash === plaintextHashOf(from, body)) {
+  if (destinationHash !== null && destinationHash === await plaintextHashOf(from, body)) {
     // A peer may have written the destination since that read: the removal would then have
     // no copy to fall back on, so both are kept instead.
     if (await stillHoldsContent(from, to, body, deps)) {
@@ -101,11 +101,11 @@ async function stillHoldsContent(
   deps: RenameCarryDeps,
 ): Promise<boolean> {
   if (isCaseOnlyPath(from, to)) return true;
-  const id = plaintextHashOf(from, body);
+  const id = await plaintextHashOf(from, body);
   const source = await readVaultBinary(from, deps.vault);
-  if (source === null || plaintextHashOf(from, source) !== id) return false;
+  if (source === null || await plaintextHashOf(from, source) !== id) return false;
   const destination = await readVaultBinary(to, deps.vault);
-  return destination !== null && plaintextHashOf(to, destination) === id;
+  return destination !== null && await plaintextHashOf(to, destination) === id;
 }
 
 /** The destination's bookkeeping refuses the edit: a name this device is closing right now,
@@ -149,14 +149,16 @@ async function moveNextToDestination(
   deps: RenameCarryDeps,
 ): Promise<void> {
   if (!await moveByRename(from, to, deps)) {
-    deps.suppressSelfWrite(to);
     const mtime = deps.state.getLocalFile(from)?.mtime ?? Date.now();
     await recordedWrite(
       deps.state,
       deps.keys,
       to,
       body,
-      () => writeVaultBinary(to, body, mtime, deps.vault),
+      () => {
+        deps.suppressSelfWrite(to);
+        return writeVaultBinary(to, body, mtime, deps.vault);
+      },
     );
     await dropOldName(from, to, deps);
   }
@@ -268,13 +270,15 @@ export async function dropOldSpelling(
   deps.suppressSelfWrite(from);
   await removeVaultPath(from, deps.vault);
   if (keep === null || await readVaultBinary(to, deps.vault) !== null) return;
-  deps.suppressSelfWrite(to);
   await recordedWrite(
     deps.state,
     deps.keys,
     to,
     keep,
-    () => writeVaultBinary(to, keep, Date.now(), deps.vault),
+    () => {
+      deps.suppressSelfWrite(to);
+      return writeVaultBinary(to, keep, Date.now(), deps.vault);
+    },
   );
 }
 

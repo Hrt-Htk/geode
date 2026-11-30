@@ -665,14 +665,16 @@ async function applyContent(msg: ServerVersion, deps: ApplyDeps, meta: FileMeta)
     if (await keepsDivergentBytes(msg, deps, meta, localRow, tracked, atWrite)) return;
   }
 
-  deps.suppressSelfWrite(meta.path);
   // #59: recorded immediately before the write, cleared once it returned.
   await recordedWrite(
     deps.state,
     deps.keys,
     meta.path,
     bytes,
-    () => writeVaultBinary(meta.path, bytes, meta.mtime, deps.vault),
+    () => {
+      deps.suppressSelfWrite(meta.path);
+      return writeVaultBinary(meta.path, bytes, meta.mtime, deps.vault);
+    },
     msg.path_hash,
   );
 

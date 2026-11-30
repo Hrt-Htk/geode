@@ -1,4 +1,4 @@
-import { blake3Hex } from "./hash.ts";
+import { blake3HexAsync } from "./hash.ts";
 import { decryptChunk, VaultKeys } from "./crypto.ts";
 import { mapWithConcurrency } from "./concurrency.ts";
 
@@ -18,9 +18,10 @@ export async function reassemble(
     (h) => fetchBlob(h).then((enc) => decryptChunk(enc, keys, h)),
   );
   const out = concatBytes(parts);
-  if (blake3Hex(out) !== expectedPlaintextHash) {
+  const actual = await blake3HexAsync(out);
+  if (actual !== expectedPlaintextHash) {
     throw new IntegrityError(
-      `reassembled hash ${blake3Hex(out)} != expected ${expectedPlaintextHash}`,
+      `reassembled hash ${actual} != expected ${expectedPlaintextHash}`,
     );
   }
   return out;

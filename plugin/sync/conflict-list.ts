@@ -6,8 +6,6 @@
 // version the server holds. Keep mine / Keep theirs then map to the right side
 // on BOTH the creating and the receiving device (on the receiver they invert).
 
-import { blake3Hex } from "../../core/hash.ts";
-import { normalizeForHash } from "../../core/normalize.ts";
 import {
   conflictDeviceLabel,
   conflictDeviceName,
@@ -19,6 +17,7 @@ import type { ActivityEntry } from "./activity-log.ts";
 import { isRejoinBackupPath } from "../plumbing/settings-types.ts";
 import type { StateDB } from "../plumbing/state.ts";
 import type { Transport } from "./transport.ts";
+import { plaintextHashOf } from "./vault-io.ts";
 
 export type ConflictType = "note" | "image" | "pdf" | "other";
 
@@ -228,8 +227,8 @@ export async function sameContentHolds(
 ): Promise<boolean> {
   try {
     const [original, conflict] = await Promise.all([read(path), read(conflictPath)]);
-    return blake3Hex(normalizeForHash(path, original)) ===
-      blake3Hex(normalizeForHash(path, conflict));
+    return await plaintextHashOf(path, original) ===
+      await plaintextHashOf(path, conflict);
   } catch {
     return false;
   }

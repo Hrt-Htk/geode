@@ -289,11 +289,16 @@ and returns the hash list for the commit. The plaintext chunk bytes are dropped 
 Single library: `@noble/hashes/blake3`. Pure JS, works in Node, Deno and browsers.
 
 ```ts
-export function blake3Hex(data: Uint8Array): string; // 64 hex chars
+export function blake3Hex(data: Uint8Array): string; // 64 hex chars (sync, tiny inputs)
+export function blake3HexAsync(data: Uint8Array): Promise<string>; // 64 hex chars, 64 KiB slices
 export function blake3Keyed(key: Uint8Array, data: Uint8Array): Uint8Array; // 32 bytes raw
 export function blake3KeyedHex(key: Uint8Array, data: Uint8Array): string;
 export function hashPathHex(macKey: Uint8Array, normalizedPath: string): string;
 ```
+
+Whole-file hashes use `blake3HexAsync`, which feeds BLAKE3 in 64 KiB slices and yields a macrotask
+before every slice when the input exceeds 64 KiB so large vault files never stall the UI thread
+(inputs up to 64 KiB hash with zero yields).
 
 **`path_hash`**: callers normalize first, then hash.
 
@@ -304,9 +309,9 @@ const pathHash = hashPathHex(keys.mac_key, normalizePath(path)); // NFC, forward
 Keyed BLAKE3 with a 32-byte key acts as an HMAC. The server can compare `path_hash` for equality and
 index by it, but cannot reverse it: different vault keys give different hashes for the same path.
 
-**File identity hash**: `blake3Hex(normalizeForHash(path, bytes))`. Markdown has its BOM stripped and
-line endings normalized before hashing; every other type is hashed raw. One function, so the
-reconciler, commit and apply all compare the same identity.
+**File identity hash**: `await blake3HexAsync(normalizeForHash(path, bytes))`. Markdown has its BOM
+stripped and line endings normalized before hashing; every other type is hashed raw. One function,
+so the reconciler, commit and apply all compare the same identity.
 
 ---
 
@@ -404,8 +409,9 @@ export async function reassemble(
     (h) => fetchBlob(h).then((enc) => decryptChunk(enc, keys, h)),
   );
   const out = concatBytes(parts); // order preserved
-  if (blake3Hex(out) !== expectedPlaintextHash) {
-    throw new IntegrityError(`reassembled hash ${blake3Hex(out)} != expected ${expectedPlaintextHash}`);
+  const actual = await blake3HexAsync(out);
+  if (actual !== expectedPlaintextHash) {
+    throw new IntegrityError(`reassembled hash ${actual} != expected ${expectedPlaintextHash}`);
   }
   return out;
 }
@@ -423,7 +429,7 @@ every reassembly.
 | `protocol.ts` | wire types, `PROTOCOL_VERSION`, rename marks, the `restored` mark, base64 codec (types and tiny helpers only) |
 | `crypto.ts` | key derivation, chunk/metadata/path sealing, verifier, re-key auth key, libsodium init |
 | `chunker.ts` | FastCDC `chunk` + `findCutPoint` + the GEAR table |
-| `hash.ts` | BLAKE3 wrappers, `hashPathHex` |
+| `hash.ts` | BLAKE3 wrappers (`blake3Hex` sync, `blake3HexAsync` sliced), `hashPathHex` |
 | `normalize.ts` | path / line-ending / BOM normalization, identity hash input, mime detection |
 | `reassemble.ts` | `reassemble` + `IntegrityError` |
 | `compact.ts` | the pure compaction planner (which versions fold into which checkpoint) |

@@ -555,8 +555,8 @@ live device most likely hides a real offline edit; a rejoin is the opposite situ
 
 ```
 stat the file, then read it                          # mtime must belong to bytes read after the stat
-plaintext_hash = blake3Hex(normalizeForHash(path))   # markdown: EOL + BOM normalized first
-for each chunk: hash it, upload if the server doesn't have it (HEAD), encrypt with the chunk hash
+plaintext_hash = await blake3HexAsync(normalizeForHash(path))  # 64 KiB slices + yields; markdown EOL + BOM normalized
+for each chunk: hash it (sliced if > 64 KiB), upload if the server doesn't have it (HEAD), encrypt with the chunk hash
 meta = { path, mtime, size, mime, plaintext_hash, renamed_from?, renamed_from_version? }
 commit({ path_hash, parent_version: row.last_seen_version, enc_metadata, chunk_hashes,
          deleted: false, path_ciphertext, rename_mark })

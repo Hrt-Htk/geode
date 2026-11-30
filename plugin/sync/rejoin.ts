@@ -5,13 +5,18 @@
 import { b64decode, type HeadRecord, type VersionRecord } from "../../core/protocol.ts";
 import { decryptMetadata, type VaultKeys } from "../../core/crypto.ts";
 import { mapWithConcurrency } from "../../core/concurrency.ts";
-import { blake3Hex, hashPathHex } from "../../core/hash.ts";
-import { normalizeForHash } from "../../core/normalize.ts";
+import { hashPathHex } from "../../core/hash.ts";
 import { REJOIN_BACKUP_FOLDER } from "../plumbing/settings-types.ts";
 import type { StateDB } from "../plumbing/state.ts";
 import { log } from "../plumbing/log.ts";
 import { enumerateDisk, type EnumerateDiskVault } from "./enumerate-disk.ts";
-import { readVaultBinary, recordedWrite, type Vault, writeVaultBinary } from "./vault-io.ts";
+import {
+  plaintextHashOf,
+  readVaultBinary,
+  recordedWrite,
+  type Vault,
+  writeVaultBinary,
+} from "./vault-io.ts";
 
 /** Doubtful paths one rejoin asks the server about; the rest is copied unasked. */
 const CHAIN_LOOKUP_LIMIT = 200;
@@ -136,7 +141,7 @@ async function collectDoubtful(
       unreadable.push(path);
       continue;
     }
-    const hash = blake3Hex(normalizeForHash(path, bytes));
+    const hash = await plaintextHashOf(path, bytes);
     const pathHash = hashPathHex(deps.keys.mac_key, path);
     const row = deps.state.getLocalFile(path);
     if (row && !row.deleted) {

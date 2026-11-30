@@ -1,12 +1,11 @@
-import { isMarkdownPath, normalizeForHash } from "../../core/normalize.ts";
-import { blake3Hex } from "../../core/hash.ts";
+import { isMarkdownPath } from "../../core/normalize.ts";
 import { mapWithConcurrency } from "../../core/concurrency.ts";
 import { RENAME_MARKER } from "../../core/protocol.ts";
 import { toUint8Array } from "../plumbing/bytes.ts";
 import { log } from "../plumbing/log.ts";
 import { type LocalFileRow, StateDB } from "../plumbing/state.ts";
 import { enumerateDisk } from "./enumerate-disk.ts";
-import { diskPlaintextHash } from "./vault-io.ts";
+import { diskPlaintextHash, plaintextHashOf } from "./vault-io.ts";
 import { existsOnDisk, nextRenameId, type RenameLink } from "./commit.ts";
 import { type MassDeleteGuard, shouldHoldMassDelete } from "./mass-delete-hold.ts";
 import { windowGlobal } from "../plumbing/window.ts";
@@ -318,22 +317,38 @@ export class Reconciler {
     const mtimeMatch = md
       ? stat.mtime === local.mtime
       : (stat.size === local.size && stat.mtime === local.mtime);
-    if (mtimeMatch && !local.deleted) return;
+    if (mtimeMatch) return;
 
     const raw = toUint8Array(await this.vault.adapter.readBinary(normPath));
-    const body = normalizeForHash(normPath, raw);
-    const hash = blake3Hex(body);
-    if (hash === local.plaintext_hash && !local.deleted) {
-      log.debug("reconciler mtime drift, content unchanged", {
-        path: normPath,
-        storedMtime: local.mtime,
-        diskMtime: stat.mtime,
-        mtimeDiff: stat.mtime - local.mtime,
-      });
-      this.state.upsertLocalFile({ ...local, mtime: stat.mtime });
+    const hash = await plaintextHashOf(normPath, raw);
+    if (hash === local.plaintext_hash) {
+      this.refreshMtimeIfUnchanged(normPath, local, stat.mtime);
       return;
     }
 
     ops.push({ kind: "modify", path: normPath });
+  }
+
+  private refreshMtimeIfUnchanged(
+    normPath: string,
+    snapshot: LocalFileRow,
+    diskMtime: number,
+  ): void {
+    const current = this.state.getLocalFile(normPath);
+    if (
+      !current ||
+      current.deleted ||
+      current.last_seen_version !== snapshot.last_seen_version ||
+      current.plaintext_hash !== snapshot.plaintext_hash
+    ) {
+      return;
+    }
+    log.debug("reconciler mtime drift, content unchanged", {
+      path: normPath,
+      storedMtime: current.mtime,
+      diskMtime,
+      mtimeDiff: diskMtime - current.mtime,
+    });
+    this.state.upsertLocalFile({ ...current, mtime: diskMtime });
   }
 }
