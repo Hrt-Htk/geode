@@ -174,7 +174,7 @@ export function writeActivityFile(host: SyncSessionHost, json: string): void {
   );
 }
 
-/** #559: the re-key cursor file rides the same device-gated state writer. */
+/** Device-gated state writer for plugin data files (re-key cursor, recent log). */
 export function writePluginDataFile(
   host: SyncSessionHost,
   name: string,

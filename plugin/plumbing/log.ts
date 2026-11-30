@@ -14,14 +14,18 @@ let ringHead = 0;
 let consoleEnabled = false;
 const listeners = new Set<(entry: LogEntry) => void>();
 
-// Ring + subscriber sink: registered at module load
-addSink((entry) => {
+function pushRing(entry: LogEntry): void {
   if (ring.length < RING_SIZE) {
     ring.push(entry);
   } else {
     ring[ringHead] = entry;
     ringHead = (ringHead + 1) % RING_SIZE;
   }
+}
+
+// Ring + subscriber sink: registered at module load
+addSink((entry) => {
+  pushRing(entry);
   for (const l of listeners) {
     try {
       l(entry);
@@ -76,15 +80,6 @@ export function getRecentLog(): LogEntry[] {
   return [...ring.slice(ringHead), ...ring.slice(0, ringHead)];
 }
 
-export function hydrateLog(entries: LogEntry[]): void {
-  if (entries.length === 0) return;
-  const combined = [...entries, ...getRecentLog()];
-  const kept = combined.length > RING_SIZE ? combined.slice(combined.length - RING_SIZE) : combined;
-  ring.length = 0;
-  ring.push(...kept);
-  ringHead = 0;
-}
-
 export function clearLog(): void {
   activePersister?.clear();
   ring.length = 0;
@@ -104,7 +99,6 @@ export function formatError(error: unknown): string {
 export interface LogPersistenceIO {
   read: () => Promise<ArrayBuffer | Uint8Array | null>;
   write: (bytes: Uint8Array) => Promise<void>;
-  now?: () => number;
   version?: string;
 }
 
@@ -145,14 +139,9 @@ class LogPersister {
   private inFlight = false;
   private flushQueued = false;
   private disposed = false;
-  private started = false;
   private unsub: (() => void) | null = null;
 
   constructor(private io: LogPersistenceIO) {}
-
-  private now(): number {
-    return this.io.now ? this.io.now() : Date.now();
-  }
 
   async start(): Promise<void> {
     let raw: ArrayBuffer | Uint8Array | null = null;
@@ -163,27 +152,22 @@ class LogPersister {
     }
     if (this.disposed) return;
 
-    const restored = pruneEntries(parseLogJsonl(raw), this.now());
-    if (restored.length > 0) hydrateLog(restored);
-    this.started = true;
-    this.unsub = subscribeLog((entry) => this.onEntry(entry));
-
+    const restored = pruneEntries(parseLogJsonl(raw), Date.now());
     if (restored.length > 0) {
+      const early = getRecentLog();
+      ring.length = 0;
+      ringHead = 0;
+      ring.push(...restored);
       log.info("--- restarted ---", this.io.version ? { version: this.io.version } : undefined);
-      this.cancelTimer();
+      for (const e of early) pushRing(e);
+      this.unsub = subscribeLog((entry) => this.onEntry(entry));
       await this.flush();
       return;
     }
-    const early = pruneEntries(getRecentLog(), this.now());
-    if (early.some((e) => e.level === "warn" || e.level === "error")) {
-      await this.flush();
-    } else if (early.length > 0) {
-      this.schedule();
-    }
+    this.unsub = subscribeLog((entry) => this.onEntry(entry));
   }
 
   private onEntry(entry: LogEntry): void {
-    if (this.disposed) return;
     if (entry.level === "warn" || entry.level === "error") {
       this.cancelTimer();
       void this.flush();
@@ -207,17 +191,23 @@ class LogPersister {
     }
   }
 
-  async flush(): Promise<void> {
+  private async flush(): Promise<void> {
     if (this.inFlight) {
       this.flushQueued = true;
       return;
     }
     this.inFlight = true;
+    this.cancelTimer();
     try {
-      const lines = pruneEntries(getRecentLog(), this.now())
-        .map((e) => JSON.stringify(e))
-        .join("\n");
-      await this.io.write(new TextEncoder().encode(lines));
+      const lines: string[] = [];
+      for (const entry of pruneEntries(getRecentLog(), Date.now())) {
+        try {
+          lines.push(JSON.stringify(entry));
+        } catch {
+          // skip unserializable entry so it cannot block the other lines
+        }
+      }
+      await this.io.write(new TextEncoder().encode(lines.join("\n")));
     } catch {
       // silent: never emit logs from persistence failures
     } finally {
@@ -230,7 +220,7 @@ class LogPersister {
   }
 
   flushPending(): void {
-    if (!this.started || this.timer === null) return;
+    if (this.timer === null) return;
     this.cancelTimer();
     void this.flush();
   }

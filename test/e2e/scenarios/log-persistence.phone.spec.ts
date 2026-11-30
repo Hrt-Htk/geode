@@ -1,7 +1,8 @@
 import { expect, test } from "@playwright/test";
 import { connectPhone } from "../fixtures/phone-obsidian";
 import { useRemoteServer } from "../fixtures/phone-server";
-import { waitForUnlocked } from "../helpers/geode";
+import { waitForPluginLoaded, waitForUnlocked } from "../helpers/geode";
+import { unlockIfLocked } from "../helpers/interrupt";
 import { dismissModals } from "../helpers/mobile-ui";
 import { readGeodeStatusBar, waitForStatusBar } from "../helpers/waits";
 
@@ -73,12 +74,10 @@ test("log persistence (phone): survives am force-stop relaunch with restart mark
 
     const obsidian2 = await obsidian.relaunch();
     try {
-      await obsidian2.eval(
-        `if (!app.plugins.plugins.geode.isUnlockedCheck()) await app.plugins.plugins.geode.unlockVault(${
-          JSON.stringify(PASSPHRASE)
-        }); return true;`,
-      );
+      await waitForPluginLoaded(obsidian2);
+      await unlockIfLocked(obsidian2, PASSPHRASE);
       await waitForUnlocked(obsidian2);
+      await waitForStatusBar(obsidian2.win, "Geode: synced", 120_000);
 
       const postKill = await obsidian2.eval<LogEntry[]>(
         "app.plugins.plugins.geode.getRecentLog()",
