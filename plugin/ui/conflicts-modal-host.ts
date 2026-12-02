@@ -9,12 +9,7 @@ import { VaultKeys } from "../../core/crypto.ts";
 import { Transport } from "../sync/transport.ts";
 import { toUint8Array } from "../plumbing/bytes.ts";
 import { withTimeout } from "../plumbing/timeout.ts";
-import {
-  buildConflictRows,
-  type ConflictRow,
-  countConflictFiles,
-  enrichConflictRow,
-} from "../sync/conflict-list.ts";
+import { buildConflictRows, type ConflictRow, enrichConflictRow } from "../sync/conflict-list.ts";
 import { deviceNameMap } from "../plumbing/provisioning-client.ts";
 import type { ActivityEntry, ActivityInput } from "../sync/activity-log.ts";
 import {
@@ -45,23 +40,7 @@ export type ConflictsHost = {
     handleConflict: (path: string, head: { path_hash: string; version: number }) => Promise<void>;
     onConflictFileDeleted: (path: string) => void;
   } | null;
-  statusBar: { updateConflicts: (n: number) => void } | null;
-  registerEvent(ref: unknown): unknown;
 };
-
-/** #432: the conflict badge derives from the conflict files present in the vault
- * (the same list the modal shows), on every device; vault events keep it live as
- * files appear/disappear: a received conflict file, a surfaced one, a
- * resolution, or a manual delete all re-count and re-render the icon, menu
- * label and settings row together. */
-export function wireConflictCount(host: ConflictsHost): void {
-  const refresh = () =>
-    host.statusBar?.updateConflicts(countConflictFiles(host.app.vault.getAllLoadedFiles()));
-  host.registerEvent(host.app.vault.on("create", refresh));
-  host.registerEvent(host.app.vault.on("delete", refresh));
-  host.registerEvent(host.app.vault.on("rename", refresh));
-  refresh();
-}
 
 const REMOTE_NAMES_TIMEOUT_MS = 60_000;
 

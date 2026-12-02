@@ -37,7 +37,7 @@ import { blockedCopy } from "./ui/version-copy.ts";
 import { VaultEventHandler } from "./sync/events.ts";
 import { SyncManager } from "./sync/sync-manager.ts";
 import { ActivityRecorder } from "./sync/activity-log.ts";
-import { wireConflictCount } from "./ui/conflicts-modal-host.ts";
+import { wireConflictCount } from "./ui/conflict-count.ts";
 import { countConflictFiles } from "./sync/conflict-list.ts";
 import { mergePendingViews } from "./sync/pending-view.ts";
 import { DEFAULT_SETTINGS, isConfigured, type PluginSettings } from "./plumbing/settings-types.ts";
