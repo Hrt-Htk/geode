@@ -233,6 +233,9 @@ export async function connectPhone(opts: PhoneObsidianOptions = {}): Promise<Pho
 
   if (opts.geodeSettings) {
     // Plugin readiness is already guaranteed by the page-selection loop above.
+    // #114: lock before anything else: it stops the previous spec's session and clears its key
+    // cache, so neither the wipe nor the re-enabled plugin runs under the previous vault's keys.
+    await evaluate(`(() => { app.plugins.plugins.geode.lockVault(); return true; })()`);
     if (process.env.GEODE_PHONE_RESET === "1") {
       // Global setup checks the interlock only when GEODE_PHONE_RESET is already set
       // when the run starts; a spec may set it mid-test (gate7), so never delete
@@ -263,7 +266,11 @@ export async function connectPhone(opts: PhoneObsidianOptions = {}): Promise<Pho
           ...opts.geodeSettings,
         })
       });
-        ${process.env.GEODE_PHONE_RESET === "1" ? "s.massDeleteHold = null; s.pauseAt = 0;" : ""}
+        ${
+        process.env.GEODE_PHONE_RESET === "1"
+          ? "s.massDeleteHold = null; s.pauseAt = 0; s.resyncStop = ''; s.rejoinIncomplete = false;"
+          : ""
+      }
         await app.plugins.plugins.geode.saveSettings();
         const _geodeDir = app.plugins.plugins.geode?.manifest?.dir ?? (app.vault.configDir + "/plugins/geode");
         await app.plugins.disablePlugin("geode");
@@ -284,8 +291,6 @@ export async function connectPhone(opts: PhoneObsidianOptions = {}): Promise<Pho
       undefined,
       { timeout: 60_000 },
     );
-    // start locked (match desktop default); clears the on-disk key cache so reloads don't auto-unlock
-    await evaluate(`(() => { app.plugins.plugins.geode.lockVault(); return true; })()`);
   }
 
   return {

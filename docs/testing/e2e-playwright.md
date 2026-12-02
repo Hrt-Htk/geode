@@ -313,6 +313,10 @@ pass criteria include those specs green in a local run. `test/README.md` fixes t
   child's stdin pipe closes with the parent.
 - **The device vault is real.** `GEODE_PHONE_RESET=1` wipes it; the interlock aborts unless the open
   vault matches `GEODE_PHONE_VAULT`. Never point `GEODE_SERVER_URL` at a server you care about.
+- **A phone spec starts locked and clean.** `connectPhone` locks the plugin before it touches the
+  vault (the previous spec's key cache is gone, so its keys never unlock the next vault), and with
+  `GEODE_PHONE_RESET=1` clears the previous vault's stop markers (`resyncStop`, `massDeleteHold`,
+  `pauseAt`, `rejoinIncomplete`), so a failed spec cannot stop the next one.
 - **Two Electron apps on one machine.** Two instances plus the server need roughly 7 GB in practice
   on the dev box (observed, not enforced). Run `--project=default --workers=1` and no third
   instance.
