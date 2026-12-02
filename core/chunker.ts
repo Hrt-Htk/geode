@@ -9,8 +9,8 @@ const MAX_SIZE = 1 * 1024 * 1024; // 1 MB
 
 // MASK_S: prefer cut in [min, avg]: 1/512 probability per byte.
 // MASK_L: accept any cut in [avg, max]: 1/2048 probability per byte.
-const MASK_S = 0x1ffn; // 9 bits → 1/512
-const MASK_L = 0x7ffn; // 11 bits → 1/2048
+const MASK_S = 0x1ff; // 9 bits → 1/512
+const MASK_L = 0x7ff; // 11 bits → 1/2048
 
 // Seeded LCG to generate deterministic 64-bit gear values.
 // Reference implementation seed from the FastCDC paper.
@@ -25,6 +25,7 @@ function makeGear(): bigint[] {
 }
 
 const GEAR = makeGear();
+const GEAR32 = Uint32Array.from(GEAR, (g) => Number(g & 0xffffffffn));
 
 export function* chunk(input: Uint8Array): Generator<Uint8Array> {
   let pos = 0;
@@ -40,19 +41,19 @@ function findCutPoint(buf: Uint8Array, start: number): number {
   const minEnd = Math.min(end, start + MIN_SIZE);
   const avgEnd = Math.min(end, start + AVG_SIZE);
 
-  let hash = 0n;
+  let hash = 0;
   let i = minEnd;
 
   // Stricter mask phase: prefer boundary in [min, avg]
   for (; i < avgEnd; i++) {
-    hash = (hash << 1n) + GEAR[buf[i]];
-    if ((hash & MASK_S) === 0n) return i + 1;
+    hash = ((hash << 1) + GEAR32[buf[i]]) | 0;
+    if ((hash & MASK_S) === 0) return i + 1;
   }
 
   // Looser mask phase: take any boundary in [avg, max]
   for (; i < end; i++) {
-    hash = (hash << 1n) + GEAR[buf[i]];
-    if ((hash & MASK_L) === 0n) return i + 1;
+    hash = ((hash << 1) + GEAR32[buf[i]]) | 0;
+    if ((hash & MASK_L) === 0) return i + 1;
   }
 
   return end;

@@ -226,8 +226,8 @@ Reference: Wen Xia et al., 2016.
 const MIN_SIZE = 64 * 1024; // 64 KB: chunks below this are not split
 const AVG_SIZE = 256 * 1024; // 256 KB: target average
 const MAX_SIZE = 1 * 1024 * 1024; // 1 MB: hard ceiling
-const MASK_S = 0x1ffn; // 9 bits: cut probability 1/512 in [min, avg]
-const MASK_L = 0x7ffn; // 11 bits: cut probability 1/2048 in [avg, max]
+const MASK_S = 0x1ff; // 9 bits: cut probability 1/512 in [min, avg]
+const MASK_L = 0x7ff; // 11 bits: cut probability 1/2048 in [avg, max]
 ```
 
 These values set the dedup ratio and the per-chunk overhead. They are fixed for v1: changing them is a
@@ -235,7 +235,7 @@ protocol break, because every device's chunk boundaries would shift. Treat a cha
 
 `GEAR` is 256 deterministic 64-bit values, generated at module load by a seeded LCG from the reference
 implementation's seed. It is a fixed table, not random data, so every implementation derives identical
-boundaries.
+boundaries. `GEAR32` takes the low 32 bits of each `GEAR` entry into a `Uint32Array` for the inner loop.
 
 ### Algorithm
 
@@ -251,24 +251,24 @@ export function* chunk(input: Uint8Array): Generator<Uint8Array> {
 
 function findCutPoint(buf: Uint8Array, start: number): number {
   const end = Math.min(buf.length, start + MAX_SIZE);
-  let hash = 0n;
+  let hash = 0;
   let i = Math.min(end, start + MIN_SIZE);
   const avgEnd = Math.min(end, start + AVG_SIZE);
   // Stricter mask phase: prefer a boundary in [min, avg]
   for (; i < avgEnd; i++) {
-    hash = (hash << 1n) + GEAR[buf[i]];
-    if ((hash & MASK_S) === 0n) return i + 1;
+    hash = ((hash << 1) + GEAR32[buf[i]]) | 0;
+    if ((hash & MASK_S) === 0) return i + 1;
   }
   // Looser mask phase: take any boundary in [avg, max]
   for (; i < end; i++) {
-    hash = (hash << 1n) + GEAR[buf[i]];
-    if ((hash & MASK_L) === 0n) return i + 1;
+    hash = ((hash << 1) + GEAR32[buf[i]]) | 0;
+    if ((hash & MASK_L) === 0) return i + 1;
   }
   return end;
 }
 ```
 
-The `BigInt` arithmetic is deliberate: a 64-bit rolling hash. Do not replace it with a JS number.
+The cut checks read only the low 11 bits, and the low `k` bits of `(hash << 1) + g` depend only on the low `k` bits of `hash` and `g`. Truncating to 32-bit integer arithmetic (`| 0` with `GEAR32`) preserves bit-identical cut points while avoiding `BigInt` allocation overhead in the per-byte loop. Do not drop the `| 0` truncation or let `hash` exceed 53-bit exact float integers.
 
 ### API
 
