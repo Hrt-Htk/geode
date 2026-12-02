@@ -20,7 +20,7 @@ onload
   ├─ restore recent log (recent-log.jsonl, last 10 min) and emit "--- restarted ---" if any restored
   ├─ read the re-key cursor, activity log, last-backup stamp (all plain JSON)
   ├─ delete the legacy in-vault key cache (#534)
-  ├─ register commands, status bar, settings tab, file menu, conflict counter
+  ├─ register commands, status bar, settings tab, file menu, conflict counter (deferred to onLayoutReady)
   └─ startup modal → setup wizard, or unlock
 ```
 
@@ -603,7 +603,7 @@ the path and the local copy to a conflict file (`merge.md` §6).
 | `sync/rename-chain.ts`, `rename-note.ts`, `rename-carry.ts`, `late-save.ts`, `parked-moves.ts` | rename links: collapsed chains, the note a create carries, carried edits, the late-save test for a closed name, moves into and out of excluded folders |
 | `sync/replay.ts`, `replay-coalesce.ts`, `version-state.ts` | inbound pipeline, version queue, applied-version cache, version banner state |
 | `sync/history-fetch.ts`, `history-restore.ts`, `ui/history-*` | file history walk, preview and restore (follows rename notes) |
-| `sync/conflicts.ts`, `conflict-list.ts`, `conflict-resolve.ts`, `ui/conflicts-modal*`, `ui/conflict-review-*` | conflict naming/recognition, the conflicts list, the per file review, resolution |
+| `sync/conflicts.ts`, `conflict-list.ts`, `conflict-resolve.ts`, `ui/conflict-count.ts`, `ui/conflicts-modal*`, `ui/conflict-review-*` | conflict naming/recognition, live badge count, the conflicts list, the per file review, resolution |
 | `sync/export-vault.ts`, `export-writer.ts`, `recovery.ts` | export a decrypted copy (desktop only: `export-writer.ts` is the one Node user); resync from scratch |
 | `sync/rekey-*.ts`, `plumbing/rekey-client.ts`, `rekey-cursor-store.ts` | resumable re-key worker (see `encryption-chunking.md` §1) |
 | `sync/mass-delete-hold.ts` | the #601 guard's thresholds, hold record and review |
