@@ -1055,6 +1055,51 @@ input.prompt-input {
 
 **No CSS animation for modal open/close exists in `app.css`.** The `.modal-close-button` has a `transition: opacity 0.15s ease-in-out` (line 7871), but the modal container and modal itself have no CSS transitions or `@keyframes`. Modal appearance/disappearance is handled entirely by JavaScript (likely toggling `display` or `opacity` via class).
 
+### 4.12 `.modal-header-button`
+
+From Obsidian 1.14.4 `app.css` (~22,559 lines). A header icon button that shares placement with
+`.modal-close-button`: top end corner by default, top start with `.mod-start`.
+
+```css
+/* Line 9421 */
+body.styled-scrollbars .modal-header-button,
+body.styled-scrollbars .modal-close-button {
+  inset-inline-end: 12px;
+}
+/* Line 9425 */
+.modal-header-button,
+.modal-close-button {
+  position: absolute;
+  top: var(--size-2-3);
+  inset-inline-end: var(--size-2-3);
+  padding: var(--size-2-2);
+  z-index: var(--layer-modal);
+}
+.modal-header-button.mod-cta,
+.modal-close-button.mod-cta {
+  color: var(--color-accent);
+}
+.modal-header-button.mod-start,
+.modal-close-button.mod-start {
+  inset-inline-end: unset;
+  inset-inline-start: var(--size-2-3);
+}
+```
+
+Hidden in a popout Settings window (line 5985, see 4.13). Mobile and phone overrides at lines
+20185, 21409-21430, 21480, 21567, 21620.
+
+### 4.13 Modal Resizing
+
+From Obsidian 1.14.4 `app.css` and `app.js`. **A native in-app modal never resizes**: no
+`resize` property or resize handle on any `.modal` rule; `.modal.mod-sidebar-layout` (line 9319)
+is fixed at `--modal-width` / `--modal-height`. Sync history (`mod-sync-history
+mod-sidebar-layout`) is a plain modal: fixed size. Only Settings and the community plugin and
+theme browsers can open as their own OS window, when the vault config `settingsPopoutWindow` is on
+(`body.is-popout-modal`, line 5968). That window resizes from its edges and corner like any OS
+window, has a minimum size, and fills it with the modal (line 5975: `width: 100%`, `height: 100%`,
+no border, radius or shadow).
+
 ---
 
 ## 5. Status Bar
