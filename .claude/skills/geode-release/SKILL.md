@@ -81,8 +81,10 @@ by default; `beta` on a host that follows the betas.
 
 Then check it: `ssh "$GEODE_SSH_HOST" 'cat /opt/geode/update-status/result'` shows `updated <epoch>`
 (or `up-to-date`, `blocked`, `rolled-back`, and the rest of §11's words), and `curl -s
-"$GEODE_PROD_URL/version"` reports the new version. A `rolled-back` means Geode is healthy on the old
-image: read the job's reason on the host, fix the image, release again.
+"$GEODE_PROD_URL/version"` reports the new version. The result is fresh only if `<epoch>` is at or
+after your `touch` of `update-request`; an older one is from a previous update: keep waiting. A
+`rolled-back` means Geode is healthy on the old image: read the job's reason on the host, fix the
+image, release again.
 
 `$GEODE_SSH_HOST` is used for this step only. Without the host job nothing answers the request: the
 plugin then copies `docker compose pull && docker compose up -d` to run in the compose directory by
