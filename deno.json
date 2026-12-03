@@ -58,5 +58,8 @@
       "include": ["prefer-const", "no-console"],
       "exclude": ["require-yield", "no-window", "no-window-prefix"]
     }
+  },
+  "test": {
+    "exclude": ["tmp/"]
   }
 }
