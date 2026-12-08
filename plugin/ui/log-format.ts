@@ -50,9 +50,12 @@ function stringifyField(v: unknown): string {
   }
 }
 
-/** Build a single-line log entry string. */
+const pad2 = (n: number): string => String(n).padStart(2, "0");
+
+/** Build a single-line log entry string, the time in the device's zone. */
 export function formatLogLine(entry: LogEntry): string {
-  const ts = new Date(entry.ts).toISOString().slice(11, 19);
+  const d = new Date(entry.ts);
+  const ts = `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`;
   const base = `[${ts}] [${entry.level}] ${entry.msg}`;
   const keys = Object.keys(entry.fields);
   if (keys.length === 0) return base;
@@ -60,7 +63,17 @@ export function formatLogLine(entry: LogEntry): string {
   return `${base} · ${fields}`;
 }
 
-/** Join log entries into a multi-line export string. Empty input → "". */
+/** "Times: Europe/Zurich (UTC+1)": matches a pasted log against UTC server logs. */
+function zoneHeader(): string {
+  const east = -new Date().getTimezoneOffset();
+  const abs = Math.abs(east);
+  const minutes = abs % 60 ? `:${pad2(abs % 60)}` : "";
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  return `Times: ${zone} (UTC${east < 0 ? "-" : "+"}${Math.floor(abs / 60)}${minutes})`;
+}
+
+/** The zone header, then one line per entry. Empty input → "". */
 export function formatLogExport(entries: LogEntry[]): string {
-  return entries.map((e) => formatLogLine(e)).join("\n");
+  if (entries.length === 0) return "";
+  return [zoneHeader(), ...entries.map(formatLogLine)].join("\n");
 }

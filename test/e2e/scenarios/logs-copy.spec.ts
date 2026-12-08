@@ -17,6 +17,9 @@ test("logs section copy-logs button and selectable log", async () => {
 
   const server = await startServer();
   const device = await server.mintToken("logs-copy");
+  // A half-hour zone, so device-local times differ from UTC on any host (#111).
+  const hostTz = process.env.TZ;
+  process.env.TZ = "Asia/Kolkata";
 
   const obsidian = await launchObsidian({
     geodeSettings: {
@@ -41,6 +44,7 @@ test("logs section copy-logs button and selectable log", async () => {
     `);
 
     // Open the Logs section.
+    await obsidian.win.setViewportSize({ width: 1280, height: 860 });
     await openLogsSection(obsidian);
 
     // Dismiss any notices before the shot.
@@ -81,6 +85,18 @@ test("logs section copy-logs button and selectable log", async () => {
     for (const l of lines) console.log(l);
     console.log("=== END ===");
 
+    // #111: rendered times are device-local (+5:30), and Copy logs names the zone.
+    const { exported, times } = await obsidian.eval<{ exported: string; times: number[] }>(`
+      const geode = app.plugins.plugins.geode;
+      return { exported: geode.exportLog(), times: geode.getRecentLog().map((e) => e.ts) };
+    `);
+    const kolkata = (ts: number) => new Date(ts + 330 * 60_000).toISOString().slice(11, 19);
+    const [header, ...exportLines] = exported.split("\n");
+    expect(header).toMatch(/^Times: Asia\/(Kolkata|Calcutta) \(UTC\+5:30\)$/);
+    expect(exportLines[0].slice(1, 9)).toBe(kolkata(times[0]));
+    const shown = new Set(times.map(kolkata));
+    for (const l of lines) expect(shown.has(l.slice(1, 9)), l).toBe(true);
+
     // Assert no unexpected [error] lines in the log.
     const errorLines = lines.filter((l) => /\[error\]/.test(l));
     if (errorLines.length > 0) {
@@ -95,7 +111,7 @@ test("logs section copy-logs button and selectable log", async () => {
       return true;
     `);
     await obsidian.win.waitForTimeout(300);
-    await obsidian.win.locator(".vertical-tab-content").screenshot({
+    await obsidian.win.locator(".modal.mod-settings").screenshot({
       path: shotPath("logs-copy.png"),
     }).catch(async () => {
       await obsidian.win.screenshot({ path: shotPath("logs-copy.png") });
@@ -104,5 +120,7 @@ test("logs section copy-logs button and selectable log", async () => {
   } finally {
     await obsidian.close();
     await server.stop?.();
+    if (hostTz === undefined) delete process.env.TZ;
+    else process.env.TZ = hostTz;
   }
 });
