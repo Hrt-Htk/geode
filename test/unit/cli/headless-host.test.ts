@@ -1,0 +1,372 @@
+import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
+import { defaultStateDir, HeadlessHost } from "../../../cli/host.ts";
+import { deriveKeys, makeVerifier } from "../../../core/crypto.ts";
+import { b64encode } from "../../../core/protocol.ts";
+import { DEFAULT_SETTINGS } from "../../../plugin/plumbing/settings-types.ts";
+import pkg from "../../../package.json" with { type: "json" };
+
+const TEST_KDF = { ops: 1, mem: 8192 };
+
+async function makeDirs(): Promise<{ twinDir: string; stateDir: string; cleanup: () => void }> {
+  const root = await Deno.realPath(await Deno.makeTempDir({ prefix: "geode-host-" }));
+  const twinDir = `${root}/twin`;
+  const stateDir = `${root}/state`;
+  await Deno.mkdir(twinDir);
+  return {
+    twinDir,
+    stateDir,
+    cleanup: () => Deno.removeSync(root, { recursive: true }),
+  };
+}
+
+Deno.test("HeadlessHost - defaultStateDir respects XDG_STATE_HOME and HOME", () => {
+  const prevXdg = Deno.env.get("XDG_STATE_HOME");
+  const prevHome = Deno.env.get("HOME");
+  try {
+    Deno.env.set("XDG_STATE_HOME", "/tmp/custom-xdg/");
+    assertEquals(defaultStateDir(), "/tmp/custom-xdg/geode");
+    Deno.env.delete("XDG_STATE_HOME");
+    Deno.env.set("HOME", "/tmp/custom-home");
+    assertEquals(defaultStateDir(), "/tmp/custom-home/.local/state/geode");
+  } finally {
+    if (prevXdg === undefined) Deno.env.delete("XDG_STATE_HOME");
+    else Deno.env.set("XDG_STATE_HOME", prevXdg);
+    if (prevHome === undefined) Deno.env.delete("HOME");
+    else Deno.env.set("HOME", prevHome);
+  }
+});
+
+Deno.test("HeadlessHost - creates stateDir at 0700 and re-chmods existing dir", async () => {
+  const d = await makeDirs();
+  try {
+    const host1 = new HeadlessHost(d.twinDir, d.stateDir);
+    try {
+      const mode = (await Deno.stat(d.stateDir)).mode! & 0o777;
+      assertEquals(mode, 0o700);
+    } finally {
+      await host1.shutdown();
+    }
+
+    await Deno.chmod(d.stateDir, 0o755);
+    const host2 = new HeadlessHost(d.twinDir, d.stateDir);
+    try {
+      const mode = (await Deno.stat(d.stateDir)).mode! & 0o777;
+      assertEquals(mode, 0o700);
+    } finally {
+      await host2.shutdown();
+    }
+  } finally {
+    d.cleanup();
+  }
+});
+
+Deno.test("HeadlessHost - settings merge onto defaults, round trip at 0600, and corrupt JSON throws", async () => {
+  const d = await makeDirs();
+  try {
+    const host1 = new HeadlessHost(d.twinDir, d.stateDir);
+    try {
+      assertEquals(host1.pluginSettings, DEFAULT_SETTINGS);
+      host1.pluginSettings.vaultId = "vault-1";
+      host1.pluginSettings.deviceName = "headless-box";
+      await host1.saveSettings();
+      const mode = (await Deno.stat(`${d.stateDir}/settings.json`)).mode! & 0o777;
+      assertEquals(mode, 0o600);
+    } finally {
+      await host1.shutdown();
+    }
+
+    const host2 = new HeadlessHost(d.twinDir, d.stateDir);
+    try {
+      assertEquals(host2.pluginSettings.vaultId, "vault-1");
+      assertEquals(host2.pluginSettings.deviceName, "headless-box");
+      assertEquals(host2.pluginSettings.unlockTimeoutHours, DEFAULT_SETTINGS.unlockTimeoutHours);
+    } finally {
+      await host2.shutdown();
+    }
+
+    await Deno.writeTextFile(`${d.stateDir}/settings.json`, "{corrupt json");
+    assertThrows(() => new HeadlessHost(d.twinDir, d.stateDir));
+
+    // Lock was not leaked by the failed constructor: fixing the file allows opening again.
+    await Deno.remove(`${d.stateDir}/settings.json`);
+    const host3 = new HeadlessHost(d.twinDir, d.stateDir);
+    await host3.shutdown();
+  } finally {
+    d.cleanup();
+  }
+});
+
+Deno.test("HeadlessHost - routes pluginDataPath to stateDir and exposes DiskVault surface", async () => {
+  const d = await makeDirs();
+  const host = new HeadlessHost(d.twinDir, d.stateDir);
+  try {
+    assertEquals(host.manifest.version, pkg.version);
+    assertEquals(host.app.vault.configDir, ".obsidian");
+    assertEquals(host.activity, null);
+    assertEquals(host.statusBar, null);
+    assertEquals(host.settingTab, null);
+    host.app.vault.on("modify", () => {});
+    host.app.vault.off("modify", () => {});
+
+    const path = host.pluginDataPath("local-files.json");
+    await host.app.vault.adapter.writeBinary(path, new TextEncoder().encode("[]"));
+    assertEquals(await Deno.readTextFile(`${d.stateDir}/local-files.json`), "[]");
+    let twinCount = 0;
+    for await (const _ of Deno.readDir(d.twinDir)) twinCount++;
+    assertEquals(twinCount, 0);
+  } finally {
+    await host.shutdown();
+    d.cleanup();
+  }
+});
+
+Deno.test("HeadlessHost - key-cache shim round trips at 0600, clears on null, and rejects expired cache", async () => {
+  const d = await makeDirs();
+  try {
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const keys = await deriveKeys("secret-pass", salt, {
+      opsLimit: TEST_KDF.ops,
+      memLimit: TEST_KDF.mem,
+    });
+    const verifier = b64encode(await makeVerifier(keys));
+
+    const host = new HeadlessHost(d.twinDir, d.stateDir);
+    try {
+      // Null clear when absent ignores NotFound.
+      host.app.saveLocalStorage("key-cache", null);
+      assertEquals(host.app.loadLocalStorage("key-cache"), null);
+
+      host.pluginSettings.salt = b64encode(salt);
+      host.pluginSettings.verifier = verifier;
+      host.pluginSettings.argon2Params = TEST_KDF;
+      await host.saveSettings();
+
+      const validPayload = JSON.stringify({
+        content_key: b64encode(keys.content_key),
+        mac_key: b64encode(keys.mac_key),
+        nonce_key: b64encode(keys.nonce_key),
+        cached_at: Date.now(),
+      });
+      host.app.saveLocalStorage("key-cache", validPayload);
+      const mode = (await Deno.stat(`${d.stateDir}/key-cache.json`)).mode! & 0o777;
+      assertEquals(mode, 0o600);
+      assertEquals(host.app.loadLocalStorage("key-cache"), validPayload);
+
+      await host.unlock();
+      assert(host.isUnlocked);
+      assert(host.keys !== null);
+      assert(host.syncManager !== null);
+      assertEquals(host.transport?.getState(), "disconnected");
+
+      // No activity-log.json created since activity = null.
+      await assertRejects(() => Deno.stat(`${d.stateDir}/activity-log.json`), Deno.errors.NotFound);
+
+      // Clearing with null deletes key-cache.json.
+      host.app.saveLocalStorage("key-cache", null);
+      assertEquals(host.app.loadLocalStorage("key-cache"), null);
+      await assertRejects(() => Deno.stat(`${d.stateDir}/key-cache.json`), Deno.errors.NotFound);
+    } finally {
+      await host.shutdown();
+    }
+
+    // Expired cache fails unlock and removes the stale file.
+    const hostExpired = new HeadlessHost(d.twinDir, d.stateDir);
+    try {
+      const expiredPayload = JSON.stringify({
+        content_key: b64encode(keys.content_key),
+        mac_key: b64encode(keys.mac_key),
+        nonce_key: b64encode(keys.nonce_key),
+        cached_at: Date.now() - 48 * 60 * 60 * 1000,
+      });
+      hostExpired.app.saveLocalStorage("key-cache", expiredPayload);
+      await hostExpired.unlock();
+      assertEquals(hostExpired.isUnlocked, false);
+      assertEquals(hostExpired.keys, null);
+      await assertRejects(() => Deno.stat(`${d.stateDir}/key-cache.json`), Deno.errors.NotFound);
+    } finally {
+      await hostExpired.shutdown();
+    }
+  } finally {
+    d.cleanup();
+  }
+});
+
+Deno.test("HeadlessHost - unlock with passphrase file trims trailing newline, writes cache, and resumes from cache", async () => {
+  const d = await makeDirs();
+  try {
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const keys = await deriveKeys("my-passphrase", salt, {
+      opsLimit: TEST_KDF.ops,
+      memLimit: TEST_KDF.mem,
+    });
+    const verifier = b64encode(await makeVerifier(keys));
+    const passFile = `${d.twinDir}/../pass.txt`;
+    await Deno.writeTextFile(passFile, "my-passphrase\n");
+
+    const host1 = new HeadlessHost(d.twinDir, d.stateDir);
+    try {
+      host1.pluginSettings.salt = b64encode(salt);
+      host1.pluginSettings.verifier = verifier;
+      host1.pluginSettings.argon2Params = TEST_KDF;
+      await host1.saveSettings();
+
+      await host1.unlock(passFile);
+      assert(host1.isUnlocked);
+      assertEquals(host1.keys?.content_key, keys.content_key);
+      const cacheMode = (await Deno.stat(`${d.stateDir}/key-cache.json`)).mode! & 0o777;
+      assertEquals(cacheMode, 0o600);
+    } finally {
+      await host1.shutdown();
+    }
+
+    // Second host unlocks from cached keys without a passphrase file.
+    const host2 = new HeadlessHost(d.twinDir, d.stateDir);
+    try {
+      await host2.unlock();
+      assert(host2.isUnlocked);
+      assertEquals(host2.keys?.content_key, keys.content_key);
+    } finally {
+      await host2.shutdown();
+    }
+  } finally {
+    d.cleanup();
+  }
+});
+
+Deno.test("HeadlessHost - unlock on unconfigured host stays locked without throwing", async () => {
+  const d = await makeDirs();
+  const host = new HeadlessHost(d.twinDir, d.stateDir);
+  try {
+    const passFile = `${d.twinDir}/../pass.txt`;
+    await Deno.writeTextFile(passFile, "anything\n");
+    await host.unlock();
+    assertEquals(host.isUnlocked, false);
+    await host.unlock(passFile);
+    assertEquals(host.isUnlocked, false);
+    assertEquals(host.keys, null);
+  } finally {
+    await host.shutdown();
+    d.cleanup();
+  }
+});
+
+Deno.test("HeadlessHost - lock rejects second host, releases on shutdown, and frees on killed child", async () => {
+  const d = await makeDirs();
+  try {
+    const host1 = new HeadlessHost(d.twinDir, d.stateDir);
+    try {
+      assertThrows(() => new HeadlessHost(d.twinDir, d.stateDir));
+      const lockMode = (await Deno.stat(`${d.stateDir}/daemon.lock`)).mode! & 0o777;
+      assertEquals(lockMode, 0o600);
+    } finally {
+      await host1.shutdown();
+    }
+
+    const host2 = new HeadlessHost(d.twinDir, d.stateDir);
+    await host2.shutdown();
+
+    // Child process holds the lock until killed; parent fails while alive and succeeds after SIGKILL.
+    const hostUrl = new URL("../../../cli/host.ts", import.meta.url).href;
+    const script = [
+      `import { HeadlessHost } from ${JSON.stringify(hostUrl)};`,
+      `new HeadlessHost(${JSON.stringify(d.twinDir)}, ${JSON.stringify(d.stateDir)});`,
+      `console.log("LOCKED");`,
+      `setInterval(() => {}, 60000);`,
+    ].join("\n");
+    const child = new Deno.Command(Deno.execPath(), {
+      args: ["eval", script],
+      stdin: "null",
+      stdout: "piped",
+      stderr: "inherit",
+    }).spawn();
+
+    const reader = child.stdout.getReader();
+    try {
+      let buf = "";
+      while (!buf.includes("LOCKED")) {
+        const { value, done } = await reader.read();
+        if (done) throw new Error("child exited before locking");
+        buf += new TextDecoder().decode(value);
+      }
+      assertThrows(() => new HeadlessHost(d.twinDir, d.stateDir));
+    } finally {
+      await reader.cancel();
+      child.kill("SIGKILL");
+      await child.status;
+    }
+
+    const host3 = new HeadlessHost(d.twinDir, d.stateDir);
+    await host3.shutdown();
+  } finally {
+    d.cleanup();
+  }
+});
+
+Deno.test("HeadlessHost - shutdown clears keys, stops session, and is idempotent", async () => {
+  const d = await makeDirs();
+  const host = new HeadlessHost(d.twinDir, d.stateDir);
+  try {
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const keys = await deriveKeys("pw", salt, {
+      opsLimit: TEST_KDF.ops,
+      memLimit: TEST_KDF.mem,
+    });
+    host.pluginSettings.salt = b64encode(salt);
+    host.pluginSettings.verifier = b64encode(await makeVerifier(keys));
+    host.pluginSettings.argon2Params = TEST_KDF;
+    const passFile = `${d.twinDir}/../pass.txt`;
+    await Deno.writeTextFile(passFile, "pw\n");
+    await host.unlock(passFile);
+    assert(host.isUnlocked);
+
+    await host.shutdown();
+    assertEquals(host.isUnlocked, false);
+    assertEquals(host.keys, null);
+    assertEquals(host.syncManager, null);
+    assertEquals(host.state, null);
+    assertEquals(host.eventHandler, null);
+
+    // Second shutdown is a no-op.
+    await host.shutdown();
+  } finally {
+    await host.shutdown();
+    d.cleanup();
+  }
+});
+
+Deno.test("HeadlessHost - detectRejoin reads state dir and passphrase-changed locks with rekeyElsewhere", async () => {
+  const d = await makeDirs();
+  const host = new HeadlessHost(d.twinDir, d.stateDir);
+  try {
+    host.pluginSettings.vaultId = "v1";
+    assertEquals(await host.detectRejoin("v1"), false);
+    await host.app.vault.adapter.writeBinary(
+      host.pluginDataPath("sync-cursor.json"),
+      new TextEncoder().encode(JSON.stringify({ last_seen_seq: 5 })),
+    );
+    assertEquals(await host.detectRejoin("v1"), true);
+    assertEquals(await host.detectRejoin("v2"), false);
+
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const keys = await deriveKeys("pw", salt, {
+      opsLimit: TEST_KDF.ops,
+      memLimit: TEST_KDF.mem,
+    });
+    host.pluginSettings.salt = b64encode(salt);
+    host.pluginSettings.verifier = b64encode(await makeVerifier(keys));
+    host.pluginSettings.argon2Params = TEST_KDF;
+    const passFile = `${d.twinDir}/../pass.txt`;
+    await Deno.writeTextFile(passFile, "pw\n");
+    await host.unlock(passFile);
+    assert(host.isUnlocked);
+
+    host.onHelloRekey("passphrase-changed");
+    assertEquals(host.rekeyElsewhere, true);
+    assertEquals(host.isUnlocked, false);
+    assertEquals(host.keys, null);
+    await assertRejects(() => Deno.stat(`${d.stateDir}/key-cache.json`), Deno.errors.NotFound);
+  } finally {
+    await host.shutdown();
+    d.cleanup();
+  }
+});
