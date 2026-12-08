@@ -599,13 +599,16 @@ the path and the local copy to a conflict file (`merge.md` §6).
 
 ### Feature modules around the sync core
 
+`plugin/sync/` stays obsidian-free (ESLint forbids `obsidian` imports there) so the headless CLI can
+reuse the engine; user-facing flows that show notices live in `plugin/ui/`.
+
 | Module | Responsibility |
 | --- | --- |
 | `sync/rename-chain.ts`, `rename-note.ts`, `rename-carry.ts`, `late-save.ts`, `parked-moves.ts` | rename links: collapsed chains, the note a create carries, carried edits, the late-save test for a closed name, moves into and out of excluded folders |
 | `sync/replay.ts`, `replay-coalesce.ts`, `version-state.ts` | inbound pipeline, version queue, applied-version cache, version banner state |
 | `sync/history-fetch.ts`, `history-restore.ts`, `ui/history-*` | file history walk, preview and restore (follows rename notes) |
 | `sync/conflicts.ts`, `conflict-list.ts`, `conflict-resolve.ts`, `ui/conflict-count.ts`, `ui/conflicts-modal*`, `ui/conflict-review-*` | conflict naming/recognition, live badge count, the conflicts list, the per file review, resolution |
-| `sync/export-vault.ts`, `export-writer.ts`, `recovery.ts` | export a decrypted copy (desktop only: `export-writer.ts` is the one Node user); resync from scratch |
+| `ui/export-vault.ts`, `plumbing/export-writer.ts`, `sync/recovery.ts` | export a decrypted copy (desktop only: `plumbing/export-writer.ts` is the one Node user); resync from scratch |
 | `sync/rekey-*.ts`, `plumbing/rekey-client.ts`, `rekey-cursor-store.ts` | resumable re-key worker (see `encryption-chunking.md` §1) |
 | `sync/mass-delete-hold.ts` | the #601 guard's thresholds, hold record and review |
 | `sync/activity-log.ts`, `backup-stamp.ts` | per-device activity feed; last-backup stamp |
@@ -813,8 +816,8 @@ retention floor (#677, `../ops/trash-soft-delete.md` §5).
 | `sync/events.ts`, `reconciler.ts`, `stale-rows.ts`, `enumerate-disk.ts`, `vault-io.ts` | vault → op translation, full scans, stale-row repair, disk IO |
 | `sync/apply.ts`, `replay.ts`, `merger.ts`, `conflict-handler.ts`, `conflicts.ts` | inbound apply, merge, conflict surfacing |
 | `sync/commit.ts`, `path-lock.ts`, `rename-*.ts`, `parked-moves.ts` | outbound commits, one-writer-per-path, rename links |
-| `sync/history-*.ts`, `export-vault.ts`, `recovery.ts`, `rebuild-flow.ts`, `join-plan.ts`, `rejoin.ts`, `rekey-*.ts` | history, export, resync and rejoin rebuilds, join mode, rejoin backup, re-key |
-| `ui/` | settings tab + sections, status bar/menu, modals, views |
+| `sync/history-*.ts`, `recovery.ts`, `rebuild-flow.ts`, `join-plan.ts`, `rejoin.ts`, `rekey-*.ts` | history, resync and rejoin rebuilds, join mode, rejoin backup, re-key |
+| `ui/` | settings tab + sections, status bar/menu, modals, views, the export flow (`export-vault.ts`) |
 | `ui/server-update*.ts`, `ui/version-copy.ts`, `plumbing/update-client.ts` | #44/#51: server update run, dialog, Server version row, blocked copy, HTTP calls |
 | `ui/plugin-releases.ts`, `ui/whats-new-view.ts`, `ui/release-check-logic.ts`, `plumbing/release-client.ts` | #93: startup GitHub release check, Plugin version row, What's new tab |
 

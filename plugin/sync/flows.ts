@@ -1,4 +1,3 @@
-import { Notice } from "obsidian";
 import { checkVerifier, deriveKeys, makeVerifier, VaultKeys } from "../../core/crypto.ts";
 import { b64decode, b64encode } from "../../core/protocol.ts";
 import { normalizeServerInput } from "../plumbing/scheme.ts";
@@ -28,6 +27,8 @@ type FlowHost = {
   detectRejoin(vaultId: string): Promise<boolean>;
   /** #701: the rejoin rebuild: the server wins, and the doubtful bytes are set aside. */
   beginRejoinRebuild(): Promise<RejoinBackup | null>;
+  /** Host shell injectable: the flows stay obsidian-free (#127). */
+  notify(message: string, timeoutMs?: number): void;
 };
 
 export async function createVaultFlow(
@@ -76,7 +77,7 @@ export async function createVaultFlow(
   // this flow holds.
   registerAuthTofu(host.pluginSettings, keys, adminToken);
   await host.restartUnlockedSession();
-  new Notice("Geode: vault created");
+  host.notify("Geode: vault created");
 }
 
 export async function joinWithAdminFlow(
@@ -113,7 +114,7 @@ export async function joinWithAdminFlow(
   } catch (e) {
     if (e instanceof Error && e.message === "incorrect passphrase") {
       // The wizard shows the inline error (mapJoinError); don't double-notify.
-      if (!keepWizardOpen) new Notice("Incorrect passphrase. Try again.");
+      if (!keepWizardOpen) host.notify("Incorrect passphrase. Try again.");
     }
     throw e;
   }
@@ -143,13 +144,15 @@ export async function joinWithAdminFlow(
       backup = await host.beginRejoinRebuild();
     } catch (error) {
       // The rebuild paused sync before rethrowing: the old rows must never be replayed.
-      new Notice(rejoinFailedNotice(), 15000);
+      host.notify(rejoinFailedNotice(), 15000);
       throw error;
     }
   } else {
     await host.restartUnlockedSession();
   }
-  new Notice("Geode: joined vault");
-  if (backup && !keepWizardOpen) new Notice(rejoinResultText(backup.count, backup.folder));
+  host.notify("Geode: joined vault");
+  if (backup && !keepWizardOpen) {
+    host.notify(rejoinResultText(backup.count, backup.folder));
+  }
   return { rejoin: backup };
 }
