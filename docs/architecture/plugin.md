@@ -180,7 +180,8 @@ type CommitResult =
 
 Acks carry **no commit id** (#359), so a result only ever settles the in-flight commit. Every in-flight
 commit is bounded: `COMMIT_TIMEOUT` (30 s) drops the socket so the reconnect cannot deliver a stale ack,
-and a socket that closes settles it immediately; a commit left pending would wedge the channel (#616).
+and a socket that closes settles it immediately. The drop does not wait for the close handshake, which
+never finishes on a dead network: the transport leaves `live` and schedules the reconnect at once (#107); a commit left pending would wedge the channel (#616).
 A failed commit is requeued and resent on the next live drain. A resend the server already applied comes
 back as a conflict on an identical self-authored head and resolves as a no-op.
 

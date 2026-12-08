@@ -55,7 +55,7 @@ export class Transport extends EventTarget {
     sendCommit: (req) => this.sendCommit(req),
     isLive: () => this.isLive(),
     getCommitTimeoutMs: () => this._commitTimeoutMs,
-    closeSocket: () => this.ws?.close(),
+    closeSocket: () => this.dropSocket(),
   });
 
   start(
@@ -206,12 +206,25 @@ export class Transport extends EventTarget {
     });
     ws.addEventListener("error", () => {
       if (this.ws !== ws) return; // stale superseded socket: don't clobber the live one
-      this.ws = null;
-      this.commitChannel.onSocketClosed();
-      if (this.reconnectEnabled && !this.blocked) {
-        this.scheduleReconnect();
-      }
+      this.releaseSocket();
     });
+  }
+
+  // #107: on a dead network the close handshake never finishes, so neither listener fires for
+  // ~60 s; let go of the socket now. Its late close/error then hits the stale-socket guard.
+  private dropSocket(): void {
+    const ws = this.ws;
+    if (!ws) return;
+    ws.close();
+    this.releaseSocket();
+  }
+
+  private releaseSocket(): void {
+    this.ws = null;
+    this.commitChannel.onSocketClosed();
+    if (this.reconnectEnabled && !this.blocked) {
+      this.scheduleReconnect();
+    }
   }
 
   private handleMessage(msg: ServerMessage): void {
