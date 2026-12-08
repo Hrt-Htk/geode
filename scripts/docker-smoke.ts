@@ -257,6 +257,23 @@ try {
   }
   ok("/version matches package.json");
 
+  // #38: the shipped Caddyfile, re-read with the no-domain block's values, asks Let's Encrypt
+  // for the IP-only 6-day profile; the running domain setup keeps Caddy's default policy.
+  const front = await compose(["ps", "-q", "https"]);
+  const adapt = (env: string[]) =>
+    sh(["docker", "exec", ...env, front, "caddy", "adapt", "--config", "/etc/caddy/Caddyfile"]);
+  const ipTls = JSON.stringify(
+    JSON.parse(await adapt(["-e", "GEODE_DOMAIN=192.0.2.10", "-e", "GEODE_CERT=ip"])).apps.tls,
+  );
+  const domainTls = JSON.stringify(JSON.parse(await adapt([])).apps.tls ?? null);
+  if (
+    !ipTls.includes('"192.0.2.10"') || !ipTls.includes('"shortlived"') ||
+    domainTls.includes("shortlived")
+  ) {
+    throw new Error(`IP tls ${ipTls}, domain tls ${domainTls}`);
+  }
+  ok("GEODE_CERT=ip selects the shortlived profile, a domain does not");
+
   const listed = await admin("/vaults");
   if (listed.status !== 200 || (await listed.text()) !== "[]") {
     throw new Error(`admin GET /vaults failed: ${listed.status}`);

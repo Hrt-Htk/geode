@@ -723,7 +723,20 @@ A device joins a vault with the long-lived admin token. Per-device revocation is
 The `caddyfile` config block in `compose.yaml` (§11), for the `https` profile:
 
 ```caddy
+{
+	default_sni {$GEODE_DOMAIN}
+}
+(cert-domain) {
+}
+(cert-ip) {
+	tls {
+		issuer acme {
+			profile shortlived
+		}
+	}
+}
 {$GEODE_DOMAIN} {
+	import cert-{$GEODE_CERT}
 	encode gzip
 	reverse_proxy geode:8080
 	log {
@@ -745,6 +758,16 @@ receives `{$GEODE_DOMAIN}`. The block is in `caddy fmt` form (tab indentation), 
 format warning. Caddy fetches and renews the certificate and proxies HTTP and WebSocket to the `geode`
 container by name, which is why the server listens on `0.0.0.0` inside the internal network. There is
 deliberately no `request_body` limit here: the server's own caps (§5) answer 413.
+
+**A VPS without a domain** sets `GEODE_DOMAIN` to its public IP and `GEODE_CERT=ip` (#38). Let's
+Encrypt issues IP certificates only under its 6-day `shortlived` profile, and Caddy does not pick that
+profile by itself, so `cert-ip` asks for it. Compose defaults `GEODE_CERT` to `domain`, whose empty
+snippet leaves a domain on Caddy's defaults; any other value names no snippet and Caddy refuses to
+start. `default_sni` is what makes the IP case work in a container: a client sends no SNI for an IP
+address, and Caddy then picks the certificate by the connection's local address, which inside Docker
+is the container's, not the public IP. Without it, every client gets a TLS `internal_error` alert. For
+a domain it changes nothing, since every client sends SNI for a name. Issuing and renewal were proven
+on a public VPS: issue in about 5 s over TLS-ALPN, renewal about halfway (79 h of 160 h).
 
 **No credential reaches the access log.** Caddy's log redacts `Authorization` and cookies and records
 every other header, so an unfiltered log hands out working secrets. Three channels carry one:

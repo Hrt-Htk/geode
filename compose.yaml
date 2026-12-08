@@ -46,9 +46,12 @@ services:
     image: caddy:2
     restart: unless-stopped
     environment:
-      # An empty domain makes the site address empty, so Caddy reads the first directive
-      # as a global option and refuses to start: "unrecognized global option: encode".
+      # A domain, or the VPS's public IP. Empty, Caddy refuses to start: "wrong argument
+      # count ... after 'default_sni'".
       GEODE_DOMAIN: ${GEODE_DOMAIN:-}
+      # `ip` gets the 6-day certificate Let's Encrypt issues for an IP address; a domain keeps
+      # Caddy's defaults.
+      GEODE_CERT: ${GEODE_CERT:-domain}
     ports: ["80:80", "443:443"]
     volumes:
       - caddy-data:/data
@@ -79,10 +82,24 @@ configs:
   # Caddy's site config: the address from GEODE_DOMAIN, its access log on stdout (Docker
   # collects it), and every credential header deleted before the json encoder writes: the
   # device token rides Sec-WebSocket-Protocol on both sides of the handshake, and the admin
-  # and re-key headers are bearer secrets (server.md §9).
+  # and re-key headers are bearer secrets (server.md §9). default_sni: a client sends no
+  # name for a bare IP, and inside Docker Caddy cannot match one to its container address.
   caddyfile:
     content: |
+      {
+      	default_sni {$$GEODE_DOMAIN}
+      }
+      (cert-domain) {
+      }
+      (cert-ip) {
+      	tls {
+      		issuer acme {
+      			profile shortlived
+      		}
+      	}
+      }
       {$$GEODE_DOMAIN} {
+      	import cert-{$$GEODE_CERT}
       	encode gzip
       	reverse_proxy geode:8080
       	log {
