@@ -1,6 +1,3 @@
-// #128: the headless twin's vault surface (epic #1): the engine's Vault/adapter
-// contract over a plain folder. Every path is confined to twinDir; "\x00"-prefixed
-// state paths route to stateDir, so state files never land in the twin.
 import type { Vault } from "../plugin/sync/vault-io.ts";
 
 const STATE_PREFIX = "\x00";
@@ -30,7 +27,7 @@ export class DiskVault implements Vault {
     writeBinary: (path, data, opts) => this.write(path, data, opts?.mtime),
     remove: (path) => this.removeFile(path),
     rename: (from, to) => this.move(from, to),
-    exists: (path) => this.exists(path),
+    exists: async (path) => (await this.stat(path)) !== null,
     stat: (path) => this.stat(path),
     list: (dir) => this.list(dir),
   };
@@ -62,22 +59,12 @@ export class DiskVault implements Vault {
     if (mtime !== undefined) await Deno.utime(full, new Date(mtime), new Date(mtime));
   }
 
-  private async exists(path: string): Promise<boolean> {
-    try {
-      await Deno.stat(this.resolve(path));
-      return true;
-    } catch (error) {
-      if (error instanceof Deno.errors.NotFound) return false;
-      throw error;
-    }
-  }
-
   private async stat(path: string): Promise<{ size: number; mtime: number } | null> {
     try {
       const info = await Deno.stat(this.resolve(path));
       return { size: info.size, mtime: info.mtime?.getTime() ?? 0 };
     } catch (error) {
-      if (error instanceof Deno.errors.NotFound) return null;
+      if (isMissing(error)) return null;
       throw error;
     }
   }
@@ -109,7 +96,7 @@ export class DiskVault implements Vault {
         Deno.lstatSync(ancestor);
         break;
       } catch (error) {
-        if (!(error instanceof Deno.errors.NotFound)) throw error;
+        if (!isMissing(error)) throw error;
         const parent = ancestor.slice(0, ancestor.lastIndexOf("/"));
         if (parent.length <= this.twinDir.length) {
           ancestor = this.twinDir;
@@ -127,17 +114,21 @@ export class DiskVault implements Vault {
         throw new Error(`DiskVault: symlink is out of scope: ${rel}`);
       }
     } catch (error) {
-      if (!(error instanceof Deno.errors.NotFound)) throw error;
+      if (!isMissing(error)) throw error;
     }
     return full;
   }
 
   private checkRel(rel: string): void {
     if (
-      rel.startsWith("/") || rel.split("/").includes("..") ||
+      !rel || rel.startsWith("/") || rel.split("/").includes("..") ||
       [...rel].some((c) => c <= "\u001f")
     ) {
       throw new Error(`DiskVault: unsafe path: ${JSON.stringify(rel)}`);
     }
   }
+}
+
+function isMissing(error: unknown): boolean {
+  return error instanceof Deno.errors.NotFound || error instanceof Deno.errors.NotADirectory;
 }

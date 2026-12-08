@@ -1,4 +1,5 @@
 import { DiskVault } from "../../../cli/disk-vault.ts";
+import { atomicWriteBinary } from "../../../plugin/plumbing/atomic-write.ts";
 import { enumerateDisk } from "../../../plugin/sync/enumerate-disk.ts";
 import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
 
@@ -197,6 +198,62 @@ Deno.test("DiskVault - a dangling symlink cannot redirect a write outside the tw
     await assertRejects(() => v.adapter.writeBinary("dangle.md", enc.encode("x")));
     assertThrows(() => Deno.statSync(`${outside}/created.md`), Deno.errors.NotFound);
     Deno.removeSync(outside, { recursive: true });
+  } finally {
+    d.cleanup();
+  }
+});
+
+Deno.test("DiskVault - rejects empty twin and state paths", async () => {
+  const d = await makeDirs();
+  try {
+    const v = new DiskVault(d.twinDir, d.stateDir);
+    await assertRejects(() => v.adapter.remove(""));
+    await assertRejects(() => v.adapter.writeBinary("", enc.encode("x")));
+    await assertRejects(() => v.adapter.remove(v.statePath("")));
+    await assertRejects(() => v.adapter.writeBinary(v.statePath(""), enc.encode("x")));
+    assert(await Deno.stat(d.twinDir));
+    assert(await Deno.stat(d.stateDir));
+  } finally {
+    d.cleanup();
+  }
+});
+
+Deno.test("DiskVault - NotADirectory counts as missing for stat and exists", async () => {
+  const d = await makeDirs();
+  try {
+    const v = new DiskVault(d.twinDir, d.stateDir);
+    await v.adapter.writeBinary("reg.md", enc.encode("x"));
+    assertEquals(await v.adapter.stat("reg.md/child.md"), null);
+    assert(!await v.adapter.exists("reg.md/child.md"));
+    await assertRejects(() => v.adapter.writeBinary("reg.md/child.md", enc.encode("x")));
+    assertThrows(() => Deno.statSync(`${d.twinDir}/reg.md/child.md`), Deno.errors.NotADirectory);
+  } finally {
+    d.cleanup();
+  }
+});
+
+Deno.test("DiskVault - statePath rejects traversal and control chars", async () => {
+  const d = await makeDirs();
+  try {
+    const v = new DiskVault(d.twinDir, d.stateDir);
+    await assertRejects(() => v.adapter.remove(v.statePath("../x")));
+    await assertRejects(() => v.adapter.writeBinary(v.statePath("a\nb"), enc.encode("x")));
+    await assertRejects(() => v.adapter.stat(v.statePath("/abs")));
+  } finally {
+    d.cleanup();
+  }
+});
+
+Deno.test("DiskVault - an atomic state write lands in the state dir only", async () => {
+  const d = await makeDirs();
+  try {
+    const v = new DiskVault(d.twinDir, d.stateDir);
+    await atomicWriteBinary(v.adapter, v.statePath("s.json"), enc.encode("{}"));
+    assertEquals(await Deno.readTextFile(`${d.stateDir}/s.json`), "{}");
+    assertThrows(() => Deno.statSync(`${d.stateDir}/s.json.tmp`), Deno.errors.NotFound);
+    let twinEntries = 0;
+    for await (const _ of Deno.readDir(d.twinDir)) twinEntries++;
+    assertEquals(twinEntries, 0);
   } finally {
     d.cleanup();
   }

@@ -69,7 +69,7 @@ if (import.meta.main) {
 
   if (candidates.length) {
     console.log(
-      `Review candidates (core/plugin over ${REVIEW_AT} code lines, not blocking):\n  ${
+      `Review candidates (core/plugin/cli over ${REVIEW_AT} code lines, not blocking):\n  ${
         candidates.join("\n  ")
       }`,
     );

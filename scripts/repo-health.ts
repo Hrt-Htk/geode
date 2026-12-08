@@ -112,7 +112,7 @@ function render({
     "",
     docs.length ? docs.map((v) => `- ${formatViolation(v)}`).join("\n") : "clean",
     "",
-    "## Review candidates (core/plugin >300 code lines)",
+    "## Review candidates (core/plugin/cli >300 code lines)",
     "",
     candidates.length
       ? "| file | code lines | 90-day churn (added/deleted, commits) |\n|---|---|---|\n" +

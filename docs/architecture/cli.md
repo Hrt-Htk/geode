@@ -22,14 +22,16 @@ and the daemon host land in later issues. `cli/` follows the same size tripwire 
 - **State routing:** `statePath(name)` returns the `"\x00"`-prefixed path the adapter routes to
   `stateDir`. The control-char prefix can never be a legal vault path (`UNPORTABLE_NAME` in
   `plugin/plumbing/settings-types.ts` rejects it), so state files never land in the twin.
-- **Confinement:** every path goes through one `resolve()`: it rejects `..` segments, absolute
-  paths and control characters; resolves the deepest existing ancestor with `Deno.realPath` and
+- **Confinement:** every path goes through one `resolve()`: it rejects empty paths, `..` segments,
+  absolute paths and control characters; resolves the deepest existing ancestor with `Deno.realPath` and
   requires the result to be the twin root or inside it (`root` or `root + "/"` prefix, so a
   sibling folder like `<twin>-evil` fails); and rejects a symlink leaf, so a dangling symlink
   cannot redirect a write outside the twin.
 - **mtime:** `writeBinary` sets the file mtime with `Deno.utime` when `opts.mtime` is given and
   `stat` reports `mtime` in integer milliseconds, because the reconciler compares mtimes exactly
-  (`plugin/sync/reconciler.ts`, `mtimeMatch`). `stat` returns `null` for a missing path.
+  (`plugin/sync/reconciler.ts`, `mtimeMatch`). `stat` returns `null` for a missing path, and
+  `exists` is `stat() !== null`: a path under a regular file (ENOTDIR) counts as missing, as
+  `plugin/sync/conflict-handler.ts` expects. Writes through such a path still fail.
 - **list contract:** `list(dir)` takes a vault-relative directory (`""` is the root) and returns
   vault-relative POSIX paths, skipping symlink entries.
 
