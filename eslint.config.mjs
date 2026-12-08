@@ -71,4 +71,15 @@ export default defineConfig(
       }],
     },
   },
+  {
+    // plugin/sync/ is the sync engine: obsidian-free so the headless CLI can reuse it (#127).
+    files: ["plugin/sync/**/*.ts"],
+    rules: {
+      "no-restricted-imports": ["error", {
+        paths: [
+          { name: "obsidian", message: "plugin/sync/ must not import obsidian" },
+        ],
+      }],
+    },
+  },
 );

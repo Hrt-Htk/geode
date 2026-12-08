@@ -1,9 +1,9 @@
 import { Notice } from "obsidian";
 import { VaultKeys } from "../../core/crypto.ts";
 import { formatUserError } from "../plumbing/errors.ts";
-import { Transport } from "./transport.ts";
-import { exportDecryptedVault } from "./recovery.ts";
-import { writeExportedFile } from "./export-writer.ts";
+import { writeExportedFile } from "../plumbing/export-writer.ts";
+import { Transport } from "../sync/transport.ts";
+import { exportDecryptedVault } from "../sync/recovery.ts";
 
 type ExportVaultHost = {
   keys: VaultKeys | null;

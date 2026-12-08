@@ -44,7 +44,7 @@ import { DEFAULT_SETTINGS, isConfigured, type PluginSettings } from "./plumbing/
 import { GeodeSettingTab } from "./ui/settings-tab.ts";
 import { runWithFeedback } from "./ui/button-feedback.ts";
 import { runRejoinRebuild, runResync } from "./ui/resync-run.ts";
-import { exportVaultFlow } from "./sync/export-vault.ts";
+import { exportVaultFlow } from "./ui/export-vault.ts";
 import { rejoinAction } from "./sync/rebuild-flow.ts";
 import { detectRejoin as detectRejoinState } from "./sync/join-plan.ts";
 import { rejoinFailedNotice, rejoinResultText } from "./ui/setup-wizard-logic.ts";
