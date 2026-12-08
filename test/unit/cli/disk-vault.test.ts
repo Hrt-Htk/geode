@@ -102,7 +102,11 @@ Deno.test("DiskVault - list drives enumerateDisk to the full file set", async ()
     await v.adapter.writeBinary("d.md", enc.encode("d"));
     await v.adapter.writeBinary("a/b/c.md", enc.encode("c"));
     await v.adapter.writeBinary("sub/e/f.md", enc.encode("f"));
-    assertEquals(await v.adapter.list(""), { files: ["d.md"], folders: ["a", "sub"] });
+    const root = await v.adapter.list("");
+    assertEquals({ files: root.files, folders: root.folders.sort() }, {
+      files: ["d.md"],
+      folders: ["a", "sub"],
+    });
     assertEquals(await v.adapter.list("sub"), { files: [], folders: ["sub/e"] });
     const found = new Set<string>();
     await enumerateDisk(v, "", found, {});

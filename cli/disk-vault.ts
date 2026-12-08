@@ -13,6 +13,7 @@ type TwinAdapter = {
 };
 
 export class DiskVault implements Vault {
+  readonly configDir = ".obsidian";
   private readonly twinRoot: string;
 
   constructor(
@@ -35,6 +36,10 @@ export class DiskVault implements Vault {
   getAllLoadedFiles(): Array<{ path: string }> {
     return [];
   }
+
+  on(_name: string, _callback: (...args: unknown[]) => void): void {}
+
+  off(_name: string, _callback: (...args: unknown[]) => void): void {}
 
   statePath(name: string): string {
     return STATE_PREFIX + name;
