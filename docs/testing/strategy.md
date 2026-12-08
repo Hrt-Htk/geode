@@ -162,7 +162,8 @@ formatError(error): string                      // stable error text
 Surfaced in the settings tab's **Logs** page (`plugin/ui/settings-logs-section.ts`, a page of the
 unlocked tab; a collapsible section before Obsidian 1.13): a filter per level, a
 details line per entry, a copy button for bug reports, and last the Developer console toggle that
-turns the console mirror on.
+turns the console mirror on. Line times are in the device's time zone (`plugin/ui/log-format.ts`);
+the copied log starts with a `Times: <zone> (UTC+H[:MM])` line to match it against UTC server logs.
 
 ### Status bar feedback loop
 

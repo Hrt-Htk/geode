@@ -45,7 +45,48 @@ Deno.test("formatLogLine - multiple fields all appear", () => {
 });
 
 Deno.test("formatLogLine - empty fields produces legacy format", () => {
-  assertEquals(formatLogLine(entry()), "[13:47:09] [info] test message");
+  assertMatch(formatLogLine(entry()), /^\[\d\d:\d\d:\d\d\] \[info\] test message$/);
+});
+
+// The suite runs in the host's zone (UTC on CI), so the zone rules run in a child process
+// pinned to a half-hour zone, where local and UTC differ on every host.
+async function inZone(tz: string, code: string): Promise<string> {
+  const mod = new URL("../../../plugin/ui/log-format.ts", import.meta.url).href;
+  const out = await new Deno.Command(Deno.execPath(), {
+    args: ["eval", `import * as f from "${mod}"; ${code}`],
+    env: { TZ: tz },
+    stdout: "piped",
+    stderr: "piped",
+  }).output();
+  assertEquals(out.code, 0, new TextDecoder().decode(out.stderr));
+  return new TextDecoder().decode(out.stdout).trim();
+}
+
+Deno.test("formatLogLine - shows the device's local time, not UTC", async () => {
+  const line = await inZone(
+    "Asia/Kolkata",
+    `console.log(f.formatLogLine({ ts: Date.parse("2025-01-15T13:47:09Z"), level: "info", msg: "m", fields: {} }))`,
+  );
+  assertEquals(line, "[19:17:09] [info] m");
+});
+
+Deno.test("formatLogExport - first line names the device's zone and offset", async () => {
+  const out = await inZone(
+    "Asia/Kolkata",
+    `console.log(f.formatLogExport([{ ts: Date.parse("2025-01-15T13:47:09Z"), level: "info", msg: "m", fields: {} }]))`,
+  );
+  const [header, line] = out.split("\n");
+  // ICU may report the zone under its older alias.
+  assertMatch(header, /^Times: Asia\/(Kolkata|Calcutta) \(UTC\+5:30\)$/);
+  assertEquals(line, "[19:17:09] [info] m");
+});
+
+Deno.test("formatLogExport - whole-hour and negative offsets", async () => {
+  const out = await inZone(
+    "America/Sao_Paulo",
+    `console.log(f.formatLogExport([{ ts: 0, level: "info", msg: "m", fields: {} }]).split("\\n")[0])`,
+  );
+  assertEquals(out, "Times: America/Sao_Paulo (UTC-3)");
 });
 
 Deno.test("formatLogLine - non-string field values are stringified", () => {
@@ -64,21 +105,18 @@ Deno.test("formatLogExport - empty array returns empty string", () => {
   assertEquals(formatLogExport([]), "");
 });
 
-Deno.test("formatLogExport - single entry returns formatLogLine with no trailing newline", () => {
+Deno.test("formatLogExport - single entry: header, then formatLogLine, no trailing newline", () => {
   const sample = entry();
   const result = formatLogExport([sample]);
-  assertEquals(result, formatLogLine(sample));
+  assertEquals(result.split("\n")[1], formatLogLine(sample));
   assertStrictEquals(result.endsWith("\n"), false, "should not have trailing newline");
 });
 
-Deno.test("formatLogExport - multiple entries joined by newline", () => {
+Deno.test("formatLogExport - multiple entries joined by newline after the header", () => {
   const entries = [entry({ msg: "a" }), entry({ msg: "b" }), entry({ msg: "c" })];
-  const result = formatLogExport(entries);
-  const lines = result.split("\n");
-  assertEquals(lines.length, entries.length);
-  for (let i = 0; i < entries.length; i++) {
-    assertEquals(lines[i], formatLogLine(entries[i]));
-  }
+  const lines = formatLogExport(entries).split("\n");
+  assertMatch(lines[0], /^Times: \S+ \(UTC[+-]\d+(:\d\d)?\)$/);
+  assertEquals(lines.slice(1), entries.map(formatLogLine));
 });
 
 /* ── filterLogEntries: the All / Warnings / Errors level filter ── */
