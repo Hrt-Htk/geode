@@ -5,7 +5,7 @@ import tseslint from "typescript-eslint";
 export default defineConfig(
   { ignores: ["plugin/_generated/**"] },
   {
-    files: ["plugin/**/*.ts", "core/**/*.ts", "server/**/*.ts"],
+    files: ["plugin/**/*.ts", "core/**/*.ts", "server/**/*.ts", "cli/**/*.ts"],
     languageOptions: {
       parser: tseslint.parser,
       parserOptions: { project: "./tsconfig.lint.json", tsconfigRootDir: import.meta.dirname },

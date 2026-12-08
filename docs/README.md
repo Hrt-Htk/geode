@@ -40,6 +40,7 @@ process.
 | [`server.md`](architecture/server.md) | Server: HTTP routes, WebSocket, SQLite schema, blob store and GC, trash, re-key, auth, deployment | contributor |
 | [`plugin.md`](architecture/plugin.md) | Obsidian plugin: lifecycle, state, transport, vault events, reconciler, apply/commit, merge, mobile, UI | contributor |
 | [`merge.md`](architecture/merge.md) | 3-way merge: ancestor walk, `node-diff3`, edge-case dispatcher, conflict files | contributor |
+| [`cli.md`](architecture/cli.md) | Headless CLI: the twin folder, DiskVault contract, checks covering `cli/` | contributor |
 
 ## crypto/
 

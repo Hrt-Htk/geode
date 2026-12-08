@@ -14,7 +14,7 @@ try {
 const fp = (input?.tool_input?.file_path || "").replace(/\\/g, "/");
 if (!fp) process.exit(0);
 
-const inSrc = /(^|\/)(server|core|db|test)\//.test(fp) || /(^|\/)plugin\//.test(fp);
+const inSrc = /(^|\/)(server|core|cli|db|test)\//.test(fp) || /(^|\/)plugin\//.test(fp);
 const exempt = /(manifest\.json|versions\.json|package\.json)$/.test(fp);
 if (!inSrc || exempt) process.exit(0);
 

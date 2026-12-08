@@ -1,5 +1,5 @@
 {
-  "path": ["server", "core", "plugin"],
+  "path": ["server", "core", "plugin", "cli"],
   "ignore": ["**/_generated/**"],
   "format": ["typescript"],
   "minTokens": 50,

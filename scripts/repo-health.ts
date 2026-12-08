@@ -13,6 +13,7 @@ const NEAR: Record<string, number> = {
   server: LIMITS.server - 30,
   core: LIMITS.core - 50,
   plugin: LIMITS.plugin - 50,
+  cli: LIMITS.cli - 50,
 };
 const DAYS = "90.days";
 
@@ -111,7 +112,7 @@ function render({
     "",
     docs.length ? docs.map((v) => `- ${formatViolation(v)}`).join("\n") : "clean",
     "",
-    "## Review candidates (core/plugin >300 code lines)",
+    "## Review candidates (core/plugin/cli >300 code lines)",
     "",
     candidates.length
       ? "| file | code lines | 90-day churn (added/deleted, commits) |\n|---|---|---|\n" +

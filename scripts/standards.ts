@@ -98,7 +98,7 @@ if (import.meta.main) {
           code: string;
         }>;
       const diagnostics = [
-        ...await lint(["server/", "core/", "plugin/"]),
+        ...await lint(["server/", "core/", "plugin/", "cli/"]),
         ...await lint([`--rules-exclude=${testRules}`, "test/"]),
       ];
       return diagnostics.map((d) => `${rel(d.filename)}:${d.code}`);
@@ -114,7 +114,7 @@ if (import.meta.main) {
     },
     async eslint() {
       const out = JSON.parse(
-        await run("node_modules/.bin/eslint", ["-f", "json", "server", "core", "plugin"]),
+        await run("node_modules/.bin/eslint", ["-f", "json", "server", "core", "plugin", "cli"]),
       );
       return out.flatMap((f: { filePath: string; messages: { ruleId: string }[] }) =>
         f.messages.map((m) => `${rel(f.filePath)}:${m.ruleId}`)
