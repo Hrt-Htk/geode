@@ -370,3 +370,167 @@ Deno.test("HeadlessHost - detectRejoin reads state dir and passphrase-changed lo
     d.cleanup();
   }
 });
+
+Deno.test("HeadlessHost - wrong passphrase unlock returns false and stays locked", async () => {
+  const d = await makeDirs();
+  const host = new HeadlessHost(d.twinDir, d.stateDir);
+  try {
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const keys = await deriveKeys("right-pw", salt, {
+      opsLimit: TEST_KDF.ops,
+      memLimit: TEST_KDF.mem,
+    });
+    host.pluginSettings.salt = b64encode(salt);
+    host.pluginSettings.verifier = b64encode(await makeVerifier(keys));
+    host.pluginSettings.argon2Params = TEST_KDF;
+    const passFile = `${d.twinDir}/../wrong-pass.txt`;
+    await Deno.writeTextFile(passFile, "wrong-pw\n");
+
+    const ok = await host.unlock(passFile);
+    assertEquals(ok, false);
+    assertEquals(host.isUnlocked, false);
+    assertEquals(host.keys, null);
+  } finally {
+    await host.shutdown();
+    d.cleanup();
+  }
+});
+
+Deno.test("HeadlessHost - shutdown awaits pending restart and blocks late restarts", async () => {
+  const d = await makeDirs();
+  const host = new HeadlessHost(d.twinDir, d.stateDir);
+  try {
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const keys = await deriveKeys("pw", salt, {
+      opsLimit: TEST_KDF.ops,
+      memLimit: TEST_KDF.mem,
+    });
+    host.pluginSettings.salt = b64encode(salt);
+    host.pluginSettings.verifier = b64encode(await makeVerifier(keys));
+    host.pluginSettings.argon2Params = TEST_KDF;
+    const passFile = `${d.twinDir}/../pass.txt`;
+    await Deno.writeTextFile(passFile, "pw\n");
+    await host.unlock(passFile);
+
+    // Block the next openSessionState readBinary so restartUnlockedSession pauses mid-flight.
+    let releaseRead!: () => void;
+    const readBlocked = new Promise<void>((resolve) => {
+      const origRead = host.app.vault.adapter.readBinary;
+      let blockedOnce = false;
+      host.app.vault.adapter.readBinary = async (path: string) => {
+        if (!blockedOnce && path === host.pluginDataPath("local-files.json")) {
+          blockedOnce = true;
+          resolve();
+          await new Promise<void>((r) => {
+            releaseRead = r;
+          });
+        }
+        return await origRead(path);
+      };
+    });
+
+    host.onHelloRekey("rekey-in-progress");
+    host.onHelloRekey("ok");
+    await readBlocked;
+
+    let shutdownDone = false;
+    const shutting = host.shutdown().then(() => {
+      shutdownDone = true;
+    });
+    const concurrentShutdown = host.shutdown();
+    let concurrentDone = false;
+    void concurrentShutdown.then(() => {
+      concurrentDone = true;
+    });
+
+    await Promise.resolve();
+    assertEquals(shutdownDone, false);
+    assertEquals(concurrentDone, false);
+
+    releaseRead();
+    await Promise.all([shutting, concurrentShutdown]);
+    assertEquals(host.isUnlocked, false);
+    assertEquals(host.keys, null);
+    assertEquals(host.syncManager, null);
+    assertEquals(host.eventHandler, null);
+    assertEquals(host.state, null);
+
+    // A restart triggered after shutdown began is a no-op.
+    host.keys = keys;
+    await host.restartUnlockedSession();
+    assertEquals(host.syncManager, null);
+    assertEquals(host.eventHandler, null);
+    assertEquals(host.state, null);
+  } finally {
+    await host.shutdown();
+    d.cleanup();
+  }
+});
+
+Deno.test("HeadlessHost - concurrent saveSettings are serialized at 0600 and awaited by shutdown", async () => {
+  const d = await makeDirs();
+  const host = new HeadlessHost(d.twinDir, d.stateDir);
+  const origWriteTextFile = Deno.writeTextFile;
+  try {
+    let releaseFirstWrite!: () => void;
+    let firstWriteEnteredResolve!: () => void;
+    const firstWriteEntered = new Promise<void>((r) => {
+      firstWriteEnteredResolve = r;
+    });
+    let intercepted = false;
+    Deno.writeTextFile = async (path, data, options) => {
+      const p = String(path);
+      if (!intercepted && p.startsWith(`${d.stateDir}/settings.json`)) {
+        intercepted = true;
+        firstWriteEnteredResolve();
+        await new Promise<void>((r) => {
+          releaseFirstWrite = r;
+        });
+      }
+      return await origWriteTextFile(path, data, options);
+    };
+
+    host.pluginSettings.deviceName = "first";
+    const p1 = host.saveSettings();
+    await firstWriteEntered;
+
+    host.pluginSettings.deviceName = "second";
+    const p2 = host.saveSettings();
+    host.onVaultNameResolved("healed-vault");
+
+    let shutdownDone = false;
+    const shutting = host.shutdown().then(() => {
+      shutdownDone = true;
+    });
+    await Promise.resolve();
+    assertEquals(shutdownDone, false);
+
+    releaseFirstWrite();
+    await Promise.all([p1, p2, shutting]);
+
+    const parsed = JSON.parse(await Deno.readTextFile(`${d.stateDir}/settings.json`));
+    assertEquals(parsed.deviceName, "second");
+    assertEquals(parsed.vaultName, "healed-vault");
+    const mode = (await Deno.stat(`${d.stateDir}/settings.json`)).mode! & 0o777;
+    assertEquals(mode, 0o600);
+    await assertRejects(() => Deno.stat(`${d.stateDir}/settings.json.tmp`), Deno.errors.NotFound);
+  } finally {
+    Deno.writeTextFile = origWriteTextFile;
+    await host.shutdown();
+    d.cleanup();
+  }
+});
+
+Deno.test("HeadlessHost - constructor closes lock file when tryLockSync throws", async () => {
+  const d = await makeDirs();
+  const origTryLockSync = Deno.FsFile.prototype.tryLockSync;
+  Deno.FsFile.prototype.tryLockSync = () => {
+    throw new Error("simulated tryLockSync failure");
+  };
+  try {
+    assertThrows(() => new HeadlessHost(d.twinDir, d.stateDir), Error, "simulated tryLockSync");
+  } finally {
+    Deno.FsFile.prototype.tryLockSync = origTryLockSync;
+    d.cleanup();
+  }
+});

@@ -80,6 +80,10 @@ export class HeadlessHost implements SyncSessionHost, VaultLockHost {
   rekeyElsewhere = false;
 
   private rekeyInProgress = false;
+  private shuttingDown = false;
+  private pendingRestart: Promise<void> | null = null;
+  private shutdownPromise: Promise<void> | null = null;
+  private saveChain: Promise<void> = Promise.resolve();
   private lockFile: Deno.FsFile | null = null;
   private readonly settingsPath: string;
   private readonly keyCachePath: string;
@@ -95,12 +99,11 @@ export class HeadlessHost implements SyncSessionHost, VaultLockHost {
       create: true,
       mode: 0o600,
     });
-    if (!lock.tryLockSync(true)) {
-      lock.close();
-      throw new Error(`state dir held by another process: ${dir}`);
-    }
     this.lockFile = lock;
     try {
+      if (!lock.tryLockSync(true)) {
+        throw new Error(`state dir held by another process: ${dir}`);
+      }
       this.settingsPath = `${dir}/settings.json`;
       this.keyCachePath = `${dir}/key-cache.json`;
       this.pluginSettings = loadSettings(this.settingsPath);
@@ -143,8 +146,8 @@ export class HeadlessHost implements SyncSessionHost, VaultLockHost {
     }
     const wasRekeying = this.rekeyInProgress;
     this.rekeyInProgress = false;
-    if (!wasRekeying) return;
-    void this.restartUnlockedSession().catch((error) => {
+    if (!wasRekeying || this.shuttingDown) return;
+    void this.trackRestart(this.restartUnlockedSession()).catch((error) => {
       log.error("failed to restart session after re-key", { error: formatError(error) });
     });
   }
@@ -163,27 +166,36 @@ export class HeadlessHost implements SyncSessionHost, VaultLockHost {
     this.lastBackupAt = this.state?.recordBackup(Date.now()) ?? this.lastBackupAt;
   }
 
-  async saveSettings(): Promise<void> {
-    await Deno.writeTextFile(
-      this.settingsPath,
-      JSON.stringify(this.pluginSettings, null, 2) + "\n",
-      { mode: 0o600 },
-    );
+  saveSettings(): Promise<void> {
+    const body = `${JSON.stringify(this.pluginSettings, null, 2)}\n`;
+    const run = this.saveChain.then(async () => {
+      const tmp = `${this.settingsPath}.tmp`;
+      await Deno.writeTextFile(tmp, body, { mode: 0o600 });
+      await Deno.chmod(tmp, 0o600);
+      await Deno.rename(tmp, this.settingsPath);
+    });
+    this.saveChain = run.catch(() => {});
+    return run;
   }
 
   notify(message: string): void {
     log.info(message);
   }
 
-  async restartUnlockedSession(
+  restartUnlockedSession(
     existingState?: StateDB,
     opts?: SessionStartOptions,
   ): Promise<void> {
-    if (rejoinAction(this.pluginSettings) === "rejoin") {
-      await this.beginRejoinRebuild();
-      return;
-    }
-    await restartSession(this, existingState, opts);
+    if (this.shuttingDown) return Promise.resolve();
+    const run = (async () => {
+      if (this.shuttingDown) return;
+      if (rejoinAction(this.pluginSettings) === "rejoin") {
+        await this.beginRejoinRebuild();
+        return;
+      }
+      await restartSession(this, existingState, opts);
+    })();
+    return this.trackRestart(run);
   }
 
   detectRejoin(vaultId: string): Promise<boolean> {
@@ -203,20 +215,49 @@ export class HeadlessHost implements SyncSessionHost, VaultLockHost {
     if (await tryCachedKeys(this)) return true;
     if (!passphrasePath) return false;
     const passphrase = (await Deno.readTextFile(passphrasePath)).replace(/\r?\n$/, "");
-    await unlockVault(this, passphrase);
+    try {
+      await unlockVault(this, passphrase);
+    } catch (error) {
+      if (error instanceof Error && error.message === "incorrect passphrase") {
+        log.error("unlock failed", { error: error.message });
+        return false;
+      }
+      throw error;
+    }
     return this.isUnlocked;
   }
 
-  async shutdown(): Promise<void> {
-    if (!this.lockFile) return;
+  shutdown(): Promise<void> {
+    this.shutdownPromise ??= this.runShutdown();
+    return this.shutdownPromise;
+  }
+
+  private trackRestart(promise: Promise<void>): Promise<void> {
+    const tracked = promise.finally(() => {
+      if (this.pendingRestart === tracked) this.pendingRestart = null;
+    });
+    this.pendingRestart = tracked;
+    return tracked;
+  }
+
+  private async runShutdown(): Promise<void> {
+    this.shuttingDown = true;
     const lock = this.lockFile;
     this.lockFile = null;
     try {
+      if (this.pendingRestart) {
+        try {
+          await this.pendingRestart;
+        } catch (error) {
+          log.error("pending restart failed during shutdown", { error: formatError(error) });
+        }
+      }
       this.isUnlocked = false;
       disposeRuntime(this, { clearKeys: true, updateStatus: false });
+      await this.saveChain;
       await awaitStateWrites();
     } finally {
-      lock.close();
+      lock?.close();
     }
   }
 

@@ -52,7 +52,9 @@ UI-only members (`statusBar`, `settingTab`, `activity`) are `null`; `setSyncingP
 - **Files and modes:** host-written files in `stateDir` use mode `0600`:
   - `daemon.lock`: advisory lock file held open for the host's lifetime.
   - `settings.json`: merged onto `DEFAULT_SETTINGS` on load when present; `NotFound` starts from
-    defaults, and corrupt JSON throws instead of wiping `deviceToken` or `salt`.
+    defaults, and corrupt JSON throws instead of wiping `deviceToken` or `salt`. `saveSettings()`
+    serializes writes and replaces `settings.json` atomically via a `0600` temp-file write and
+    rename.
   - `key-cache.json`: local-storage shim for `"key-cache"` (`0600` on write; `null` unlinks it,
     ignoring `NotFound`).
   Engine-written state (`local-files.json`, `sync-cursor.json`, `rekey-cursor.json`,
@@ -68,9 +70,11 @@ UI-only members (`statusBar`, `settingTab`, `activity`) are `null`; `setSyncingP
   `isUnlocked` false without throwing.
 - **Shutdown contract:** `HeadlessHost` does not own signal handlers, process exit, or the
   watcher; the CLI entrypoint owns process lifecycle and calls `await host.shutdown()` after
-  stopping the watcher. `shutdown()` is idempotent and runs in order: set `isUnlocked = false`,
-  call `disposeRuntime(this, { clearKeys: true, updateStatus: false })`, `await awaitStateWrites()`,
-  and close `daemon.lock` in `finally`.
+  stopping the watcher. `shutdown()` is memoized (concurrent calls await the same promise) and
+  runs in order: mark `shuttingDown` so later restarts no-op, await any in-flight restart (logging
+  errors), set `isUnlocked = false`, call `disposeRuntime(this, { clearKeys: true, updateStatus: false })`,
+  await any queued `saveSettings()` writes and `awaitStateWrites()`, and close `daemon.lock` in
+  `finally`.
 
 ## Watcher (`cli/watcher.ts`)
 
