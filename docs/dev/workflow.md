@@ -206,7 +206,7 @@ deterministic rules before CI sees them: the Rule 5 LOC tripwire (it runs `scrip
 counts code lines, not raw lines), the `console.log` ban outside `*/log.ts`, and a `plugin/ui/` or
 `plugin/manifest/styles.css` change with no PNG under the main checkout's `tmp/review/` newer than 30
 minutes (`GEODE_SKIP_UI_GATE=1` overrides). `.claude/hooks/branch-guard.mjs` blocks an edit to
-`server/`, `core/`, `plugin/`, `db/` or `test/` while the branch is `main`. Both are agent convenience
+`server/`, `core/`, `plugin/`, `cli/`, `db/` or `test/` while the branch is `main`. Both are agent convenience
 only: without Claude Code they never run, and CI is the enforcement.
 
 ## Docs drift

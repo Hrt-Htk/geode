@@ -28,7 +28,9 @@ export type Violation = {
   detail: string;
 };
 
-const CITED = "server core plugin test scripts db deploy docs .github .claude .agents".split(" ");
+const CITED = "server core plugin cli test scripts db deploy docs .github .claude .agents".split(
+  " ",
+);
 // Docs that every doc under `docs/` must be reachable from.
 const ROOTS = "CLAUDE.md README.md CONTRIBUTING.md test/README.md server/README.md plugin/README.md"
   .split(" ");

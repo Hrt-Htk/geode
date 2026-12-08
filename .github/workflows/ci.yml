@@ -163,8 +163,8 @@ jobs:
         # transitive dep that --node-modules-dir=auto doesn't eagerly install.
         run: deno install
 
-      - name: Type check (server + core)
-        run: deno check server/main.ts core/*.ts
+      - name: Type check (server + core + cli)
+        run: deno check server/main.ts core/*.ts cli/*.ts
 
       - name: Setup Node
         # tsc, eslint, jscpd and ts-unused-exports run from node_modules/.bin.

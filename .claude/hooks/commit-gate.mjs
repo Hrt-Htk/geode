@@ -36,7 +36,7 @@ if (!staged.length) process.exit(0);
 
 const errs = [];
 
-// 1. Rule 5 size tripwire: server/ <=300, core/ and plugin/ <=500 code lines per
+// 1. Rule 5 size tripwire: server/ <=300, core/, plugin/ and cli/ <=500 code lines per
 //    file. Reuses scripts/check-loc.ts, so the hook and `deno task standards`
 //    count the same thing (code lines, not raw lines).
 try {
@@ -52,7 +52,8 @@ try {
 // 2. console.log ban outside */log.ts (CLAUDE.md Work section).
 for (const f of staged) {
   if (
-    /\.ts$/.test(f) && !/log\.ts$/.test(f) && /^(plugin|server|core)\//.test(f) && fs.existsSync(f)
+    /\.ts$/.test(f) && !/log\.ts$/.test(f) && /^(plugin|server|core|cli)\//.test(f) &&
+    fs.existsSync(f)
   ) {
     if (/\bconsole\.log\s*\(/.test(fs.readFileSync(f, "utf8"))) {
       errs.push(`console.log ban: ${f} has console.log: use the structured logger (*/log.ts).`);

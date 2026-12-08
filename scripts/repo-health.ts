@@ -13,6 +13,7 @@ const NEAR: Record<string, number> = {
   server: LIMITS.server - 30,
   core: LIMITS.core - 50,
   plugin: LIMITS.plugin - 50,
+  cli: LIMITS.cli - 50,
 };
 const DAYS = "90.days";
 

@@ -11,7 +11,7 @@
 import { walk } from "jsr:@std/fs@^1/walk";
 import { relative } from "jsr:@std/path@^1";
 
-export const LIMITS: Record<string, number> = { server: 300, core: 500, plugin: 500 };
+export const LIMITS: Record<string, number> = { server: 300, core: 500, plugin: 500, cli: 500 };
 export const REVIEW_AT = 300;
 
 function codeLines(src: string): number {
@@ -45,7 +45,7 @@ export type Loc = { path: string; dir: string; lines: number };
 
 export async function locStats(root: string): Promise<Loc[]> {
   const out: Loc[] = [];
-  for (const dir of ["server", "core", "plugin"]) {
+  for (const dir of Object.keys(LIMITS)) {
     for await (const e of walk(`${root}/${dir}`, { exts: [".ts"], skip: [/_generated/] })) {
       out.push({
         path: relative(root, e.path).replaceAll("\\", "/"),

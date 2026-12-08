@@ -32,7 +32,7 @@
     "test": "deno test --allow-all",
     "test:ci": "deno run -A scripts/test-timeout.ts",
     "fuzz:sweep": "deno run --allow-all --no-check test/fuzz/sweep.ts",
-    "ci": "deno install && deno check server/main.ts core/*.ts && deno task build:plugin && deno task standards && deno task test:ci && deno task docs:drift",
+    "ci": "deno install && deno check server/main.ts core/*.ts cli/*.ts && deno task build:plugin && deno task standards && deno task test:ci && deno task docs:drift",
     "standards": "deno fmt --check $(git ls-files '*.ts' '*.mjs' '*.json') && deno run -A scripts/standards.ts && jscpd && deno run -R scripts/check-loc.ts && deno run -R scripts/check-docs.ts && deno run -R -E --allow-run=git --env-file=.env.local scripts/check-private.ts && deno run -R --allow-run=git scripts/check-dashes.ts",
     "docs:drift": "deno run -A scripts/docs-drift.ts",
     "docs:screenshots": "deno run -A scripts/docs-screenshots.ts",

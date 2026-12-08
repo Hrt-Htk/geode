@@ -19,6 +19,7 @@ merge.
 | **`server.md`**              | Server: HTTP routes, WebSocket protocol, SQLite schema, blob store, auth, deploy.                                            |
 | **`plugin.md`**              | Obsidian plugin: lifecycle, state, transport, vault events, reconciler, apply, commit, UI, mobile.                            |
 | **`merge.md`**               | 3-way merge: ancestor walk, `node-diff3` strategy, edge cases, conflict files.                                               |
+| **`cli.md`**                 | Headless CLI: twin folder, DiskVault contract, checks covering `cli/`.                                                    |
 | **`../crypto/encryption-chunking.md`** | Shared crypto + chunking: KDF, encryption, FastCDC, normalization. `core/` runs on both sides.                    |
 | **`../testing/strategy.md`** | Test taxonomy, two-vault driver, observability, recovery, compaction/GC, migrations, backup.                                 |
 | **`../testing/step-gates.md`** | Per-milestone gates. The canonical "is step N done" doc; the table below only names them.                                 |
