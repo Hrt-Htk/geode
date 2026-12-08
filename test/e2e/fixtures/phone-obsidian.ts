@@ -6,6 +6,7 @@ import { type GeodeSettings, TEST_ARGON2_PARAMS } from "./obsidian";
 import { phoneTestVault } from "../env.ts";
 import { assertTestVault } from "../vault-interlock.ts";
 import { isGeodeConsoleError } from "../helpers/console-noise.ts";
+import { dismissModals } from "../helpers/mobile-ui";
 import { shotPath } from "../helpers/shots";
 
 const DEFAULT_ADB = process.env.ADB_PATH || "adb";
@@ -236,6 +237,8 @@ export async function connectPhone(opts: PhoneObsidianOptions = {}): Promise<Pho
     // #114: lock before anything else: it stops the previous spec's session and clears its key
     // cache, so neither the wipe nor the re-enabled plugin runs under the previous vault's keys.
     await evaluate(`(() => { app.plugins.plugins.geode.lockVault(); return true; })()`);
+    // Clear any modals left open by the previous spec before wiping or reloading the plugin.
+    await dismissModals({ eval: evaluate });
     if (process.env.GEODE_PHONE_RESET === "1") {
       // Global setup checks the interlock only when GEODE_PHONE_RESET is already set
       // when the run starts; a spec may set it mid-test (gate7), so never delete
@@ -291,6 +294,36 @@ export async function connectPhone(opts: PhoneObsidianOptions = {}): Promise<Pho
       undefined,
       { timeout: 60_000 },
     );
+    // #134: with the key cache cleared before enablePlugin (#114), a configured reload opens a
+    // startup PassphraseModal asynchronously (tryCachedKeys -> openPassphraseModal). Unclosed
+    // modals stack across specs and keep mobile modal animations/focus active, slowing applies
+    // and tripping rename-keeps-open-editor. Dismiss it here (unconfigured wizard specs keep
+    // their SetupWizardModal) and assert no stale session or modal survived reset.
+    const configured = await evaluate<boolean>("app.plugins.plugins.geode.isConfigured()");
+    if (configured) {
+      await win.waitForFunction(
+        () => Boolean(document.querySelector('[data-testid="geode-passphrase-input"]')),
+        undefined,
+        { timeout: 5_000 },
+      ).catch(() => {});
+      await dismissModals({ eval: evaluate });
+    }
+    const postReset = await evaluate<{ unlocked: boolean; transport: boolean; modals: number }>(
+      `(() => {
+        if (${
+        JSON.stringify(configured)
+      } && document.activeElement instanceof HTMLElement) document.activeElement.blur();
+        const g = app.plugins.plugins.geode;
+        return {
+          unlocked: g.isUnlockedCheck(),
+          transport: g.transport !== null,
+          modals: document.querySelectorAll(".modal-container").length,
+        };
+      })()`,
+    );
+    if (postReset.unlocked || postReset.transport || (configured && postReset.modals > 0)) {
+      throw new Error(`connectPhone reset left stale state: ${JSON.stringify(postReset)}`);
+    }
   }
 
   return {
