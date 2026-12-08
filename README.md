@@ -87,7 +87,8 @@ flowchart TD
 - Choose the encryption strength per vault, from the wizard or later in settings.
 - Rotate the admin token in the server's `.env`, rename or leave the vault, and
   change the server address.
-- Self-hosted: a VPS or a computer at home, with Tailscale for access from outside.
+- Self-hosted: a VPS, with or without a domain, or a computer at home with Tailscale for access
+  from outside.
 - No telemetry.
 
 ![The setup wizard's create step, with a server address and admin token field](docs/screenshots/setup-wizard.png)
@@ -172,6 +173,23 @@ no scheme gets `https`, unless it is a private or local one.
 
 Geode and Caddy both come back after a reboot.
 
+### On a VPS without a domain
+
+Let's Encrypt also issues certificates for an IP address, so a VPS needs no domain. They last 6
+days, and Caddy renews them by itself. The VPS needs a fixed public IPv4 address, and ports 80 and
+443 open.
+
+Do steps 2 to 6 of the domain setup, with the no-domain block in `.env` instead: uncomment
+`COMPOSE_PROFILES=https`, `GEODE_CERT=ip` and `GEODE_TRUST_PROXY=1`, and set `GEODE_DOMAIN` to the
+VPS's IP address. In steps 5 and 6, use `https://203.0.113.5` with your IP in place of the domain.
+
+Use `https://203.0.113.5` as the server address. The bare IP works too: a public address with no
+scheme gets `https`. If the IP ever changes, update `GEODE_DOMAIN`, run `docker compose up -d`, and
+change the server address on every device.
+
+Don't use plain `http` on a public IP: it sends the admin and device tokens in clear. To keep the
+server off the internet entirely, use the home setup with Tailscale (below) on the VPS instead.
+
 ### On a computer at home
 
 The same two files and steps, with the home block in `.env` instead: uncomment
@@ -188,7 +206,7 @@ the server and on every device, then use `http://TAILSCALE_IP:8080` as the serve
 Tailscale encrypts the traffic between your devices.
 
 Phones connecting to a plain `http` address have not been tested yet. If your phone can't connect,
-use the domain setup with HTTPS.
+use one of the HTTPS setups.
 
 ### Coming from the old install script
 
