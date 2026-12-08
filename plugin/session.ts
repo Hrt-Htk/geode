@@ -74,6 +74,7 @@ export interface SyncSessionHost {
   /** #529: hello_ack carries the server version; the plugin surfaces an update hint when it differs. */
   onServerVersion(serverVersion: string): void;
   onSyncCycleClean(): void;
+  onReconcilerStarted?(): void;
   saveSettings: () => Promise<void>;
   // Obsidian shell injectables (kept out of this module so it stays
   // obsidian-free and unit-testable).
@@ -384,6 +385,7 @@ function attachTransportListeners(host: SyncSessionHost, transport: Transport): 
       .then(async () => {
         try {
           await host.syncManager?.startReconciler();
+          host.onReconcilerStarted?.();
         } finally {
           // The catch-up drain is durable here regardless: report the applied
           // position now (one small message per connection).

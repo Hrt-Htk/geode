@@ -68,6 +68,9 @@ UI-only members (`statusBar`, `settingTab`, `activity`) are `null`; `setSyncingP
   expiry, if `passphrasePath` is given, it reads the passphrase file (trimming one trailing
   newline) and calls `unlockVault`. On an unconfigured host (`salt === ""`), `unlock()` leaves
   `isUnlocked` false without throwing.
+- **Event hooks:** `new HeadlessHost(twinDir, stateDir, events)` accepts optional `events`
+  (`onStop(reason)` for `"mass-delete-hold"`, `"rekey-elsewhere"`, `"blocked"`; `onClean()` from
+  `onSyncCycleClean`; `onReconcilerStarted()` from `SyncSessionHost.onReconcilerStarted`).
 - **Shutdown contract:** `HeadlessHost` does not own signal handlers, process exit, or the
   watcher; the CLI entrypoint owns process lifecycle and calls `await host.shutdown()` after
   stopping the watcher. `shutdown()` is memoized (concurrent calls await the same promise) and
@@ -78,7 +81,7 @@ UI-only members (`statusBar`, `settingTab`, `activity`) are `null`; `setSyncingP
 
 ## Watcher (`cli/watcher.ts`)
 
-`createWatcher({ twinDir, scan, windowMs = 2_000 })` watches `twinDir` recursively with
+`createWatcher({ twinDir, scan, windowMs = 2_000, onError })` watches `twinDir` recursively with
 `Deno.watchFs` (never `stateDir`) and invokes `scan` (typically `() => host.syncManager?.reconcileNow()`).
 It applies no scope filter: the reconciler already filters paths via `isSyncable`.
 
@@ -87,9 +90,72 @@ It applies no scope filter: the reconciler already filters paths via `isSyncable
 - **No-overlap:** at most one `scan` runs at a time. If the timer fires while a scan is in flight,
   it sets `pendingRerun` instead of starting a concurrent scan; when the in-flight scan finishes,
   one coalesced rerun starts if `pendingRerun` is set.
-- **Stop:** `watcher.stop()` marks the watcher stopped before clearing any pending timer, closing
-  the `Deno.watchFs` handle, and awaiting the watch loop and any in-flight scan; once stopped, the
-  scan completion path never starts `pendingRerun`.
+- **Failure & stop:** if `Deno.watchFs` fails or ends prematurely before `stop()`, the watcher logs
+  `"watcher failed"` and invokes `onError(error)` so `sync --watch` exits `1`. `watcher.stop()`
+  marks the watcher stopped before clearing any pending timer, closing the `Deno.watchFs` handle,
+  and awaiting the watch loop and any in-flight scan; once stopped, the scan completion path never
+  starts `pendingRerun`.
+
+## CLI commands (`cli/main.ts`, `cli/commands.ts`)
+
+Run via `deno task geode <command> [options]`. Global flags: `--state-dir <dir>` (precedence:
+`--state-dir` > `GEODE_STATE_DIR` > `defaultStateDir()`), `--twin <dir>` (precedence: `--twin` >
+`GEODE_TWIN_DIR` > `.`), `--verbose` (enables debug logging via `core/log.ts`), `-h`/`--help`.
+Secrets never go on argv: `--passphrase` and `--admin-token` fail with exit `64`; read from
+`--passphrase-file`, `--admin-token-file`, `GEODE_ADMIN_TOKEN` (admin token only), or TTY
+`promptSecret`.
+
+| Command | Behavior & reused engine calls | Exit codes |
+| --- | --- | --- |
+| `join` | `joinWithAdminFlow` (`plugin/sync/flows.ts`), sets `unlockTimeoutHours = 876_000`, persists key cache (`plugin/plumbing/key-cache.ts`) | `0` ok, `64` bad args, `1` error / wrong vault |
+| `unlock` | `host.unlock(file)` or TTY `unlockVault` (`plugin/plumbing/vault-lock.ts`) | `0` ok, `64` bad args, `78` unconfigured, `1` error |
+| `leave` | Prints `not joined` (`0`) if unconfigured; else `leaveVault` (keeps twin files) | `0` ok, `64` bad args, `1` error |
+| `sync` | Waits for `onReconcilerStarted`, arms `onClean`, exits on first clean cycle (`Sync clean (seq <N>)`) or `--timeout <sec>` (default `120`) | `0` clean, `64` bad args, `78` unconfigured/locked/hold/rekey/blocked/paused/resyncStop, `1` error/timeout |
+| `sync --watch` | Daemon mode: WebSocket replication + `createWatcher` doorbell until `SIGINT`/`SIGTERM`, stop hook, or watcher `onError` | `0` signal, `64` bad args, `78` stop condition, `1` error / watcher failure |
+| `status` | Lock-free read-only probe (`daemon.lock` opened without `create`, `settings.json`, `key-cache.json`, `local-files.json`, `sync-cursor.json`, `countConflictFiles`) | `0` ok, `64` bad args, `1` corrupt JSON / I/O error |
+| `holds` | Lock-free read of `massDeleteHold` from `settings.json` | `0` ok, `64` bad args, `1` error |
+| `holds resolve` | `--restore-all`, `--delete-all`, or repeatable `--delete <path>` via `SyncManager.resolveMassDeleteHold` | `0` ok, `64` bad args/path, `78` unconfigured/locked/paused, `1` error |
+
+- **Exit codes:** `0` success/signal, `1` transient/runtime error (network, timeout, dropped commit,
+  reconcile/watcher failure), `64` invalid usage (`EX_USAGE`), `78` operator action needed
+  (`EX_CONFIG`: unconfigured, locked without secret, mass-delete hold, remote re-key, blocked
+  version, `resyncStop`, or `pauseAt > 0`).
+- **Log observation in `geode sync`:** `cli/commands.ts` subscribes to `subscribeLog`
+  (`plugin/plumbing/log.ts`) and aborts with `1` on `"reconcile failed"` or
+  `"commit dropped after retry limit"` instead of waiting for `--timeout`; on `--timeout`, it prints
+  `syncManager.getDroppedCount()`.
+- **`status` snapshot caveat:** `status` never takes `daemon.lock` and never creates `stateDir` or
+  `daemon.lock` on an unconfigured host (omitting vault fields when unconfigured, and printing
+  `paused`, `resync_stop`, and `rejoin_incomplete` only when set). When the daemon is running,
+  `tracked_files` and `conflicts` come from the last flushed `local-files.json` snapshot
+  (`plugin/plumbing/state-persistence.ts` throttles row writes).
+- **`.git` inside the twin:** `isSyncable` (`plugin/plumbing/settings-types.ts`) does not exclude
+  `.git/`. Do not initialize a git repository inside `twinDir` unless `.git/` is in
+  `excludedFolders` or `GIT_DIR` lives outside `twinDir`.
+
+## systemd --user unit
+
+```ini
+[Unit]
+Description=Geode headless vault twin
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/vault
+ExecStart=/usr/bin/env deno task geode sync --watch --twin %h/vault --state-dir %h/.local/state/geode --passphrase-file %h/.config/geode/passphrase
+Restart=on-failure
+RestartSec=10
+RestartPreventExitStatus=78
+
+[Install]
+WantedBy=default.target
+```
+
+Exit `78` stops restart loops when operator intervention is required (hold, re-key elsewhere, blocked
+client version, or missing configuration). Transient failures and `watcher failed` exit `1` so
+`systemd` restarts the daemon.
 
 ## Checks covering `cli/`
 
@@ -101,7 +167,6 @@ It applies no scope filter: the reconciler already filters paths via `isSyncable
 | Duplication | `.jscpd.json` |
 | Docs drift | this file's `covers: [cli/*.ts]` |
 
-Tests: `test/unit/cli/disk-vault.test.ts` (CRUD, mtime round trip, list, confinement, state
-routing), `test/unit/cli/headless-host.test.ts` (state dir, settings, key cache, unlock, lock,
-shutdown), and `test/unit/cli/watcher-doorbell.test.ts` (window coalescing, no-overlap, stop)
-against real temp folders.
+Tests: `test/unit/cli/disk-vault.test.ts`, `test/unit/cli/headless-host.test.ts`,
+`test/unit/cli/watcher-doorbell.test.ts`, `test/unit/cli/cli-args.test.ts`, and
+`test/unit/cli/cli-commands.test.ts`.
