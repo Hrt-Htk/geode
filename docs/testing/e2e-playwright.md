@@ -150,9 +150,9 @@ run against a Playwright `Page` (desktop) or an eval-only device.
 
 ### 3.6 Twin (`fixtures/twin.ts`)
 
-`launchTwin({ server, passphrase, deviceName?, adminToken?, watch? })` provisions a temp twin
-folder, state dir, `0600` passphrase/admin-token files, runs `deno task geode join`, and spawns
-`deno task geode sync --watch`, waiting for the `"watch started"` log line on stderr. `stopWatch`
+`launchTwin({ server, passphrase, deviceName?, adminToken? })` provisions a temp twin
+folder, state dir, `0600` passphrase/admin-token files, runs `cli/main.ts` `join`, and spawns
+`cli/main.ts` `sync --watch`, waiting for the `"watch started"` log line on stderr. `stopWatch`
 sends `SIGTERM` and asserts the exit code; `close()` cleans up the temp dir and attaches the
 captured stderr log. `launchTwinPair` seeds the server verifier (`registerVerifier`) and KDF params
 so `geode join` derives with `TEST_ARGON2_PARAMS`, then launches one desktop Obsidian and one twin.

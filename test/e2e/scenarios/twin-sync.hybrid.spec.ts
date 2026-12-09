@@ -9,13 +9,12 @@ import {
   launchTwin,
   type TwinInstance,
   waitForTwinFile,
-  waitForTwinLive,
   waitForTwinMissing,
   writeTwinFile,
 } from "../fixtures/twin";
 import { PhoneDevice } from "../helpers/device-abstraction";
 import { readVaultFile } from "../helpers/editor";
-import { commitPath, upsertVaultFile, waitForUnlocked } from "../helpers/geode";
+import { commitPath, deleteVaultFile, upsertVaultFile, waitForUnlocked } from "../helpers/geode";
 import {
   waitForFileInExplorer,
   waitForFileMissingInExplorer,
@@ -54,8 +53,12 @@ test("twin hybrid: create, modify, and delete converge both ways with phone", as
     await waitForUnlocked(phone);
     await waitForStatusBar(phone, "Geode: synced", 60_000);
 
-    twin = await launchTwin({ server, passphrase: PASSPHRASE, deviceName: "twin-hybrid" });
-    await waitForTwinLive(twin);
+    twin = await launchTwin({
+      server,
+      passphrase: PASSPHRASE,
+      deviceName: "twin-hybrid",
+      adminToken: process.env.GEODE_PHONE_HOST ? undefined : process.env.GEODE_ADMIN_TOKEN,
+    });
 
     const phonePath = "notes/from-phone.md";
     await upsertVaultFile(phone, phonePath, "# From Phone\nhello\n");
@@ -66,12 +69,7 @@ test("twin hybrid: create, modify, and delete converge both ways with phone", as
     await commitPath(phone, phonePath);
     await waitForTwinFile(twin.twinDir, phonePath, "# From Phone\nupdated\n", 60_000);
 
-    await phone.eval(`
-      const f = app.vault.getAbstractFileByPath(${JSON.stringify(phonePath)});
-      if (!f) throw new Error("expected file to delete: " + ${JSON.stringify(phonePath)});
-      await app.vault.delete(f);
-      return true;
-    `);
+    await deleteVaultFile(phone, phonePath);
     await commitPath(phone, phonePath, "delete");
     await waitForTwinMissing(twin.twinDir, phonePath, 60_000);
 

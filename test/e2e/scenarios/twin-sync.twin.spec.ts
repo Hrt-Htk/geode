@@ -10,15 +10,24 @@ import {
   writeTwinFile,
 } from "../fixtures/twin";
 import { readVaultFile } from "../helpers/editor";
-import { commitPath, revealFileInExplorer, upsertVaultFile } from "../helpers/geode";
+import {
+  commitPath,
+  deleteVaultFile,
+  revealFileInExplorer,
+  upsertVaultFile,
+} from "../helpers/geode";
 import {
   serverMaxSeq,
   serverTrashCount,
   serverVersionCount,
   waitForServerState,
 } from "../helpers/interrupt";
-import { expectRenameLinks } from "../helpers/rename-links";
-import { waitForFileInExplorer, waitForFileMissingInExplorer } from "../helpers/waits";
+import { expectRenameLinks, renameInVault } from "../helpers/rename-links";
+import {
+  waitForFileInExplorer,
+  waitForFileMissingInExplorer,
+  waitForStatusBar,
+} from "../helpers/waits";
 
 const PASSPHRASE = "twin-sync-passphrase";
 
@@ -30,41 +39,49 @@ test("twin sync: create, modify, and delete converge both ways without echo loop
   const twinPath = "notes/from-twin.md";
 
   try {
+    let mark = twin.logMark();
     await upsertVaultFile(A, obsPath, "# From Obsidian\nhello\n");
     await commitPath(A, obsPath);
     await waitForTwinFile(twin.twinDir, obsPath, "# From Obsidian\nhello\n");
+    await twin.waitForScanAfterApply(mark, "applied");
     expect(serverVersionCount(server.dataDir, server.vaultId)).toBe(1);
 
+    mark = twin.logMark();
     await upsertVaultFile(A, obsPath, "# From Obsidian\nupdated\n");
     await commitPath(A, obsPath);
     await waitForTwinFile(twin.twinDir, obsPath, "# From Obsidian\nupdated\n");
+    await twin.waitForScanAfterApply(mark, "applied");
     expect(serverVersionCount(server.dataDir, server.vaultId)).toBe(2);
 
-    await A.eval(`
-      const f = app.vault.getAbstractFileByPath(${JSON.stringify(obsPath)});
-      if (!f) throw new Error("expected file to delete: " + ${JSON.stringify(obsPath)});
-      await app.vault.delete(f);
-      return true;
-    `);
+    mark = twin.logMark();
+    await deleteVaultFile(A, obsPath);
     await commitPath(A, obsPath, "delete");
     await waitForTwinMissing(twin.twinDir, obsPath);
+    await twin.waitForScanAfterApply(mark, "apply deleted");
+    expect(serverVersionCount(server.dataDir, server.vaultId)).toBe(3);
 
     await writeTwinFile(twin.twinDir, twinPath, "# From Twin\nhello\n");
     await expect.poll(() => A.fileExists(twinPath), { timeout: 30_000 }).toBe(true);
     await revealFileInExplorer(A, twinPath);
     await waitForFileInExplorer(A.win, twinPath, 30_000);
+    await waitForStatusBar(A.win, "Geode: synced", 30_000);
     expect(await readVaultFile(A, twinPath)).toBe("# From Twin\nhello\n");
+    expect(serverVersionCount(server.dataDir, server.vaultId)).toBe(4);
 
     await writeTwinFile(twin.twinDir, twinPath, "# From Twin\nupdated\n");
     await expect.poll(() => readVaultFile(A, twinPath), { timeout: 30_000 }).toBe(
       "# From Twin\nupdated\n",
     );
+    await waitForStatusBar(A.win, "Geode: synced", 30_000);
+    expect(serverVersionCount(server.dataDir, server.vaultId)).toBe(5);
 
     await rm(path.join(twin.twinDir, ...twinPath.split("/")));
     await waitForFileMissingInExplorer(A.win, twinPath, 30_000);
+    await waitForStatusBar(A.win, "Geode: synced", 30_000);
     expect(await A.fileExists(twinPath)).toBe(false);
     expect(await A.consoleErrors()).toEqual([]);
     await twin.stopWatch(0);
+    expect(serverVersionCount(server.dataDir, server.vaultId)).toBe(6);
   } finally {
     await pair.stop();
   }
@@ -81,12 +98,7 @@ test("twin rename: both-way rename preserves history with zero trash rows", asyn
     await commitPath(A, "notes/old.md");
     await waitForTwinFile(twin.twinDir, "notes/old.md", content);
 
-    await A.eval(`
-      const entry = app.vault.getAbstractFileByPath("notes/old.md");
-      if (!entry) throw new Error("expected notes/old.md to rename");
-      await app.vault.rename(entry, "notes/renamed.md");
-      return true;
-    `);
+    await renameInVault(A, "notes/old.md", "notes/renamed.md");
     await waitForTwinFile(twin.twinDir, "notes/renamed.md", content);
     await waitForTwinMissing(twin.twinDir, "notes/old.md");
     await expectRenameLinks(
@@ -107,6 +119,16 @@ test("twin rename: both-way rename preserves history with zero trash rows", asyn
     await revealFileInExplorer(A, "notes/twin-renamed.md");
     await waitForFileInExplorer(A.win, "notes/twin-renamed.md", 30_000);
     await waitForFileMissingInExplorer(A.win, "notes/renamed.md", 30_000);
+    await expectRenameLinks(
+      server,
+      [
+        { version: 2, deleted: 1, rename_mark: 1 },
+        { version: 1, deleted: 0, rename_mark: 2 },
+        { version: 2, deleted: 1, rename_mark: 1 },
+        { version: 1, deleted: 0, rename_mark: 2 },
+      ],
+      30_000,
+    );
     expect(await readVaultFile(A, "notes/twin-renamed.md")).toBe(content);
     expect(serverTrashCount(server.dataDir, server.vaultId)).toBe(0);
     expect(await A.consoleErrors()).toEqual([]);
@@ -138,12 +160,7 @@ test("twin restart catch-up: sync --watch resumes from key-cache without passphr
     }
     await upsertVaultFile(A, "notes/base.md", "base v2\n");
     await commitPath(A, "notes/base.md");
-    await A.eval(`
-      const f = app.vault.getAbstractFileByPath("notes/drop.md");
-      if (!f) throw new Error("expected notes/drop.md to delete");
-      await app.vault.delete(f);
-      return true;
-    `);
+    await deleteVaultFile(A, "notes/drop.md");
     await commitPath(A, "notes/drop.md", "delete");
 
     const targetSeq = await waitForServerState(

@@ -603,7 +603,7 @@ xvfb-run -a node node_modules/@playwright/test/cli.js test --config=test/e2e/pla
 
 ### Pass criteria
 
-- All 7 tests in `--project=twin` green (`workers: 1`, clean `SIGTERM` exit `0` or expected `78`).
+- All tests in `--project=twin` green (`workers: 1`, clean `SIGTERM` exit `0` or expected `78`).
 - `test/e2e/scenarios/twin-sync.hybrid.spec.ts` green on-device under `--project=hybrid` (with
   `GEODE_PHONE=1`).
 

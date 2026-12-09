@@ -1,6 +1,6 @@
 // #132: twin mass-delete hold recovery and remote re-key recovery against real Obsidian.
 import { expect, test } from "@playwright/test";
-import { rm } from "node:fs/promises";
+import { rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { launchTwinPair, waitForTwinFile, writeTwinFile } from "../fixtures/twin";
 import { readVaultTextIfPresent } from "../helpers/editor";
@@ -82,11 +82,12 @@ test("twin re-key: remote re-key stops twin with 78, unlock and watch restart co
     await runRekeyCopy(A, PASSPHRASE, NEW_PASSPHRASE);
     await twin.waitForWatchExit(78, 60_000);
 
-    const newPassFile = await twin.writePassphraseFile(NEW_PASSPHRASE, "new-pass.txt");
+    const newPassFile = path.join(path.dirname(twin.passphraseFile), "new-pass.txt");
+    await writeFile(newPassFile, `${NEW_PASSPHRASE}\n`, { mode: 0o600 });
     const unlocked = await twin.runCli(["unlock", "--passphrase-file", newPassFile]);
     expect(unlocked.code).toBe(0);
 
-    await twin.startWatch({ passphraseFile: newPassFile });
+    await twin.startWatch({ usePassphraseFile: false });
     await writeTwinFile(twin.twinDir, "notes/after-rekey.md", "# After rekey\nsynced\n");
     await expect
       .poll(() => readVaultTextIfPresent(A, "notes/after-rekey.md"), { timeout: 30_000 })

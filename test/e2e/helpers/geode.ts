@@ -94,6 +94,18 @@ export async function writeVaultFileDirect(
   `);
 }
 
+export async function deleteVaultFile(
+  instance: Evaluatable,
+  vaultPath: string,
+): Promise<void> {
+  await instance.eval(`
+    const file = app.vault.getAbstractFileByPath(${JSON.stringify(vaultPath)});
+    if (!file) throw new Error("expected file to delete: " + ${JSON.stringify(vaultPath)});
+    await app.vault.delete(file);
+    return true;
+  `);
+}
+
 export async function commitPath(
   instance: Evaluatable,
   vaultPath: string,
