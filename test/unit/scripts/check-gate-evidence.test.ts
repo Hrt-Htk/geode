@@ -19,6 +19,7 @@ const SYNC = [
 ];
 const ADAPTER = ["On-device run", "Review pass"];
 const UI = ["Before/after screenshots", "Review pass"];
+const TWIN = ["Twin E2E", "Review pass"];
 
 Deno.test("sync-affecting paths require the sync gates plus review", () => {
   assertEquals(requiredGates(["plugin/sync/transport.ts"]), SYNC);
@@ -37,9 +38,16 @@ Deno.test("docs paths never trigger code gates (#467)", () => {
       "docs/design/pages/issue-451-icons-mobile.md",
       "docs/design/styles.css",
       "docs/design/main.js",
+      "docs/architecture/cli.md",
     ]),
     ["Review pass"],
   );
+});
+
+Deno.test("CLI paths require Twin E2E plus review", () => {
+  assertEquals(requiredGates(["cli/commands.ts"]), TWIN);
+  assertEquals(requiredGates(["cli/watcher.ts", "cli/host.ts"]), TWIN);
+  assertEquals(missingGates("- [x] Review pass\n", TWIN), ["Twin E2E"]);
 });
 
 Deno.test("UI paths require screenshots", () => {

@@ -149,7 +149,8 @@ check ratchets against a shrink-only baseline in `scripts/standards.ts`: a new r
 with a hand-written, shrink-only baseline, and a baseline is never raised. Fix the code instead.
 
 The `Gate evidence` job runs `scripts/check-gate-evidence.ts` (#377). The PR body must tick every gate
-its changed files require, and must not leave docs drift (#646).
+its changed files require (including `Twin E2E` for `cli/` changes), and must not leave docs drift
+(#646).
 
 The `Secret scan` job runs gitleaks over the commits a PR adds, with redacted output.
 

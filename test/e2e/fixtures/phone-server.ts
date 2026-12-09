@@ -1,7 +1,12 @@
 import { spawnSync } from "node:child_process";
 import { requireEnv } from "../env.ts";
-import { computeAuthKeyHex } from "../helpers/verifier.ts";
-import { type E2EServer, type ProvisionedDevice, startServer } from "./server";
+import {
+  type E2EServer,
+  type ProvisionedDevice,
+  putAuthHash,
+  putVerifier,
+  startServer,
+} from "./server";
 
 const ADB_PATH = process.env.ADB_PATH || "adb";
 
@@ -81,21 +86,10 @@ export async function useRemoteServer(
     mintToken: (label: string) => createDevice(url, adminToken, vaultId, label),
     // #675: same as the local throwaway server: a seeded vault needs its re-key auth
     // hash registered with the admin token, or every re-key run stops at "not set up".
-    registerAuthHash: async (deviceToken, passphrase, params) => {
-      const authKey = await computeAuthKeyHex(passphrase, salt, params);
-      const res = await fetch(`${url}/vaults/${vaultId}/auth`, {
-        method: "PUT",
-        headers: {
-          authorization: `Bearer ${deviceToken}`,
-          "x-geode-admin-token": adminToken,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify({ auth_key: authKey }),
-      });
-      if (!res.ok) {
-        throw new Error(`registerAuthHash failed: ${res.status} ${await res.text()}`);
-      }
-    },
+    registerAuthHash: (deviceToken, passphrase, params) =>
+      putAuthHash(url, vaultId, adminToken, deviceToken, passphrase, salt, params),
+    registerVerifier: (deviceToken, passphrase, params) =>
+      putVerifier(url, vaultId, adminToken, deviceToken, passphrase, salt, params),
     shutdown: async () => {
       // No-op: remote server lifecycle is managed externally.
     },

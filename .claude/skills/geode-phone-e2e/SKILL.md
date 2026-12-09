@@ -204,6 +204,14 @@ for a slow test. Hybrid is 51 tests in 28 files and runs long: `mass-delete.hybr
 31 min, so budget well over half an hour. The lock is taken automatically by the global setup: no
 manual `flock` around the run.
 
+The desktop+twin suite (`--project=twin`, `*.twin.spec.ts`) needs no phone lock and launches one
+desktop Electron instance beside `deno task geode sync --watch`. Build the plugin first (`deno task build:plugin`) and pass `xvfb-run -a` if headless:
+
+```bash
+xvfb-run -a node node_modules/@playwright/test/cli.js test \
+  --config=test/e2e/playwright.config.ts --project=twin
+```
+
 ## Expected green baseline (Obsidian mobile 1.13.4)
 
 Phone **63 active pass + 3 skip** of 66 tests in 58 files (skips: gate6-export-vault and

@@ -20,7 +20,7 @@ export type Counts = Record<string, number>;
 // issue in a comment), and `gateN-` only where docs/testing/step-gates.md cites
 // that spec as gate N's evidence.
 const KEBAB_CASE = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
-const TEST_FILE = /^(.*?)(?:\.(?:phone|hybrid))?\.(?:test|spec)\.ts$/;
+const TEST_FILE = /^(.*?)(?:\.(?:phone|hybrid|twin))?\.(?:test|spec)\.ts$/;
 const STRAY_PREFIX = /^(?:issue|gate)-/;
 const GATE_PREFIX = /^gate(\d+)-/;
 const STEP_GATES = 11;

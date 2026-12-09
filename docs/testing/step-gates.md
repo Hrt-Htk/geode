@@ -572,6 +572,43 @@ The `gate7-` prefix is historical; these specs verify gate 11.
 
 ---
 
+## Twin E2E (CLI headless twin)
+
+**Code:** `cli/main.ts`, `cli/commands.ts`, `cli/host.ts`, `cli/disk-vault.ts`, `cli/watcher.ts`,
+`cli/inspect.ts`.
+
+Pairs the real `deno task geode sync --watch` subprocess on a temporary twin directory with real
+Obsidian and a throwaway server (`test/e2e/fixtures/twin.ts`). Required for every `cli/` change
+(`scripts/check-gate-evidence.ts`).
+
+### E2E (Playwright)
+
+Three desktop+twin specs (`--project=twin`) and one phone+twin hybrid spec (`--project=hybrid`):
+
+- `test/e2e/scenarios/twin-sync.twin.spec.ts`: two-way create/modify/delete without echo loops,
+  both-way rename with zero trash rows, and restart catch-up from `key-cache.json` without a
+  passphrase file.
+- `test/e2e/scenarios/twin-merge.twin.spec.ts`: non-overlapping offline merge and overlapping
+  conflict sibling creation and sync.
+- `test/e2e/scenarios/twin-recovery.twin.spec.ts`: mass-delete hold (`sync --watch` exits `78`,
+  `geode holds`, `geode holds resolve --restore-all`, resume) and remote re-key (`78`, `unlock`,
+  resume).
+- `test/e2e/scenarios/twin-sync.hybrid.spec.ts`: live create/modify/delete sync between the phone
+  and the twin.
+
+```bash
+deno task build:plugin
+xvfb-run -a node node_modules/@playwright/test/cli.js test --config=test/e2e/playwright.config.ts --project=twin
+```
+
+### Pass criteria
+
+- All tests in `--project=twin` green (`workers: 1`, clean `SIGTERM` exit `0` or expected `78`).
+- `test/e2e/scenarios/twin-sync.hybrid.spec.ts` green on-device under `--project=hybrid` (with
+  `GEODE_PHONE=1`).
+
+---
+
 ## Cross-gate invariants
 
 These hold at every gate. If one fails, a previous gate regressed.
