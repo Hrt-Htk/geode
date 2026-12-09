@@ -18,6 +18,7 @@ Deno.test("test names: kebab-case test/spec files and non-test files pass", () =
     "test/e2e/scenarios/device-name.spec.ts",
     "test/e2e/scenarios/device-name.phone.spec.ts",
     "test/e2e/scenarios/rekey-elsewhere.hybrid.spec.ts",
+    "test/e2e/scenarios/twin-sync.twin.spec.ts",
     "test/e2e/scenarios/gate4-plugin-loads.spec.ts",
     "test/e2e/scenarios/gate10-trash-restore.hybrid.spec.ts",
     "test/README.md",

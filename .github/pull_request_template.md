@@ -14,6 +14,7 @@ exact labels below; evidence (links/snippets) may follow a colon.
 - [ ] Hybrid phone E2E
 - [ ] On-device run
 - [ ] Before/after screenshots
+- [ ] Twin E2E
 - [ ] Review pass
 
 ## Summary

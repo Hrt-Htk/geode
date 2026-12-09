@@ -6,12 +6,12 @@ import { createServer } from "node:net";
 import path from "node:path";
 import { tmpdir } from "node:os";
 import type { Readable } from "node:stream";
-import { computeAuthKeyHex } from "../helpers/verifier.ts";
+import { computeAuthKeyHex, computeVerifier } from "../helpers/verifier.ts";
 
 const ROOT_DIR = process.cwd();
 const DEFAULT_DENO_BIN = process.env.DENO_BIN ?? "deno";
 const SERVER_ENTRY = path.join(ROOT_DIR, "server", "main.ts");
-const DEFAULT_ADMIN_TOKEN = "e2e";
+export const DEFAULT_ADMIN_TOKEN = "e2e";
 
 type ServerChild = ChildProcessByStdio<null, Readable, Readable>;
 
@@ -31,6 +31,12 @@ export type E2EServer = {
    * (admin token + the auth key the plugin derives). Fixtures that seed the vault
    * directly must call this or every re-key run stops at "not set up for rekey yet". */
   registerAuthHash: (
+    deviceToken: string,
+    passphrase: string,
+    params: { ops: number; mem: number },
+  ) => Promise<void>;
+  /** #132: seed the vault's verifier and KDF params so `geode join` derives with them. */
+  registerVerifier: (
     deviceToken: string,
     passphrase: string,
     params: { ops: number; mem: number },
@@ -85,6 +91,8 @@ export async function startServer(opts?: {
       mintToken: (label: string) => createDevice(url, adminToken, vault.vaultId, label),
       registerAuthHash: (deviceToken, passphrase, params) =>
         putAuthHash(url, vault.vaultId, adminToken, deviceToken, passphrase, vault.salt, params),
+      registerVerifier: (deviceToken, passphrase, params) =>
+        putVerifier(url, vault.vaultId, adminToken, deviceToken, passphrase, vault.salt, params),
       shutdown: async () => {
         if (stopped || !running) return;
         await stopChild(child);
@@ -160,6 +168,8 @@ async function attachServer(
     mintToken: (label) => createDevice(url, adminToken, vault.vaultId, label),
     registerAuthHash: (deviceToken, passphrase, params) =>
       putAuthHash(url, vault.vaultId, adminToken, deviceToken, passphrase, vault.salt, params),
+    registerVerifier: (deviceToken, passphrase, params) =>
+      putVerifier(url, vault.vaultId, adminToken, deviceToken, passphrase, vault.salt, params),
     // The run that started the container owns it: a spec that needs it down has to start
     // its own, so these reject instead of pretending. launchPair's teardown uses
     // allSettled, so a normal run is unaffected.
@@ -269,7 +279,7 @@ async function createVault(
   return { vaultId: data.vault_id, salt: data.salt };
 }
 
-async function putAuthHash(
+export async function putAuthHash(
   url: string,
   vaultId: string,
   adminToken: string,
@@ -290,6 +300,34 @@ async function putAuthHash(
   });
   if (!res.ok) {
     throw new Error(`registerAuthHash failed: ${res.status} ${await res.text()}`);
+  }
+}
+
+export async function putVerifier(
+  url: string,
+  vaultId: string,
+  adminToken: string,
+  deviceToken: string,
+  passphrase: string,
+  salt: string,
+  params: { ops: number; mem: number },
+): Promise<void> {
+  const verifier = await computeVerifier(passphrase, salt, params);
+  const res = await fetch(`${url}/vaults/${vaultId}/verifier`, {
+    method: "PUT",
+    headers: {
+      authorization: `Bearer ${deviceToken}`,
+      "x-geode-admin-token": adminToken,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      verifier,
+      argon2_ops: params.ops,
+      argon2_mem: params.mem,
+    }),
+  });
+  if (!res.ok) {
+    throw new Error(`registerVerifier failed: ${res.status} ${await res.text()}`);
   }
 }
 

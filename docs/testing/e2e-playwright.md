@@ -15,9 +15,9 @@ scenarios cannot: vault event firing, file-watcher behaviour, plugin lifecycle h
 save paths, command-palette wiring, status-bar DOM, conflict files in the real file explorer, and
 `.obsidian/plugins/geode/` loading.
 
-Four Playwright projects share one harness: `default` (desktop Electron), `phone` (a real Android
-device over ADB and CDP), `hybrid` (a desktop and the device in one run) and `docs` (the committed
-product images; see §7).
+Five Playwright projects share one harness: `default` (desktop Electron), `phone` (a real Android
+device over ADB and CDP), `hybrid` (a desktop and the device in one run), `twin` (a desktop and
+the headless `deno task geode` twin CLI) and `docs` (the committed product images; see §7).
 
 ---
 
@@ -40,7 +40,7 @@ server come from `PATH` (`OBSIDIAN_BIN`, `DENO_BIN`); nothing is downloaded.
 
 ```
 test/e2e/
-├── playwright.config.ts        # projects default/phone/hybrid/docs, workers: 1
+├── playwright.config.ts        # projects default/phone/hybrid/twin/docs, workers: 1
 ├── global-setup.ts             # phone lock + seed/vault guards, frees the fixed port
 ├── env.ts                      # requireEnv / phoneTestVault (no baked-in defaults)
 ├── phone-cdp.ts                # eval-on-device over adb + CDP
@@ -57,6 +57,7 @@ test/e2e/
 │   ├── pair.ts                 # one server, two desktop instances
 │   ├── fresh.ts                # unconfigured instance, for the setup wizard
 │   ├── hybrid-pair.ts          # one server, desktop + phone
+│   ├── twin.ts                 # spawn deno task geode join + sync --watch, desktop + twin pair
 │   ├── phone-obsidian.ts       # attach to the device's Obsidian, force-stop, relaunch
 │   ├── phone-server.ts         # adb reverse / throwaway server for device runs
 │   └── demo-vault/             # invented notes the docs images are shot on; demo-vault.ts
@@ -77,7 +78,7 @@ test/e2e/
 
 `startServer({ env })` spawns the real server on a free port with a temp data dir, creates one
 vault, and returns
-`{ url, vaultId, salt, dataDir, mintToken(label), registerAuthHash(...), restart(), shutdown(), stop() }`.
+`{ url, vaultId, salt, dataDir, mintToken(label), registerAuthHash(...), registerVerifier(...), restart(), shutdown(), stop() }`.
 `dataDir` is exposed so a spec can open `geode.db` read-only and poll version counts instead of
 trusting the status bar. `shutdown()` stops the process and keeps the data dir; `restart()` starts it
 again on the same port; `stop()` stops it and deletes the temp dir. A vault the fixture seeds directly
@@ -147,6 +148,15 @@ either a desktop or the phone, so one spec body covers both roles.
 back until the desktop has pushed the backlog. `device-abstraction` lets the same `waitFor*` helpers
 run against a Playwright `Page` (desktop) or an eval-only device.
 
+### 3.6 Twin (`fixtures/twin.ts`)
+
+`launchTwin({ server, passphrase, deviceName?, adminToken?, watch? })` provisions a temp twin
+folder, state dir, `0600` passphrase/admin-token files, runs `deno task geode join`, and spawns
+`deno task geode sync --watch`, waiting for the `"watch started"` log line on stderr. `stopWatch`
+sends `SIGTERM` and asserts the exit code; `close()` cleans up the temp dir and attaches the
+captured stderr log. `launchTwinPair` seeds the server verifier (`registerVerifier`) and KDF params
+so `geode join` derives with `TEST_ARGON2_PARAMS`, then launches one desktop Obsidian and one twin.
+
 ---
 
 ## 4. Driving the app
@@ -172,6 +182,7 @@ run against a Playwright `Page` (desktop) or an eval-only device.
 ```bash
 deno task build:plugin                     # plugin-dist/ must exist first
 node node_modules/@playwright/test/cli.js test --config=test/e2e/playwright.config.ts --project=default
+node node_modules/@playwright/test/cli.js test --config=test/e2e/playwright.config.ts --project=twin
 GEODE_PHONE=1 ADB_PATH=adb ANDROID_SERIAL=<serial> \
   node node_modules/@playwright/test/cli.js test --config=test/e2e/playwright.config.ts --project=phone
 ```

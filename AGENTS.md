@@ -155,6 +155,7 @@ output, `diff -rq` result, before/after PNGs) is **captured, not "pending"**.
 | **Logic** | `server/`, `core/`, non-sync `plugin/` | Red test written first → `deno check server/main.ts core/*.ts` + `deno test` green + any relevant scenario. | - |
 | **Sync-affecting** | `plugin/sync/*`, `core/` reconciler/merge/apply/commit/chunker | + `test/two-vault-driver.ts` scenarios + **benchmark-vault convergence** + E2E step gates (`docs/testing/step-gates.md`) run **hybrid (desktop + phone)**. | `geode-benchmark-vault`, `geode-fuzz`, `geode-phone-e2e` |
 | **Adapter / mobile / state-persistence** | adapter calls, how state files are written, mobile paths | + on-device assertions in the same hybrid E2E run. | `geode-phone-e2e` |
+| **CLI (`cli/`)** | `cli/` | + **Twin E2E** (`--project=twin` + `twin-sync.hybrid.spec.ts` on device when phone-connected). | `geode-phone-e2e` |
 | **UI** | settings, modals, views, status bar, `styles.css` | + **screenshot loop** in real Obsidian (below). | `geode-ui` |
 
 What each gate means (so it's run for real, not nominally):

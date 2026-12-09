@@ -33,12 +33,14 @@ const SYNC_GATES = [
 ] as const;
 const ADAPTER_GATES = ["On-device run"] as const;
 const UI_GATES = ["Before/after screenshots"] as const;
+const TWIN_GATES = ["Twin E2E"] as const;
 
 const isSync = (p: string) =>
   p.startsWith("plugin/sync/") || /^core\/(reconciler|merge|apply|commit|chunker)/.test(p);
 const isAdapter = (p: string) =>
   /^plugin\/plumbing\/(state|atomic-write|http-platform|key-cache)/.test(p) || /mobile/.test(p);
 const isUi = (p: string) => p.startsWith("plugin/ui/") || p.endsWith("styles.css");
+const isTwin = (p: string) => p.startsWith("cli/");
 
 export function requiredGates(changedPaths: string[]): string[] {
   const gates = new Set<string>();
@@ -47,6 +49,7 @@ export function requiredGates(changedPaths: string[]): string[] {
     if (isSync(p)) SYNC_GATES.forEach((g) => gates.add(g));
     if (isAdapter(p)) ADAPTER_GATES.forEach((g) => gates.add(g));
     if (isUi(p)) UI_GATES.forEach((g) => gates.add(g));
+    if (isTwin(p)) TWIN_GATES.forEach((g) => gates.add(g));
   }
   return [...gates, REVIEW_GATE];
 }
