@@ -96,11 +96,12 @@ It applies no scope filter: the reconciler already filters paths via `isSyncable
   and awaiting the watch loop and any in-flight scan; once stopped, the scan completion path never
   starts `pendingRerun`.
 
-## CLI commands (`cli/main.ts`, `cli/commands.ts`)
+## CLI commands (`cli/main.ts`, `cli/commands.ts`, `cli/inspect.ts`)
 
 Run via `deno task geode <command> [options]`. Global flags: `--state-dir <dir>` (precedence:
 `--state-dir` > `GEODE_STATE_DIR` > `defaultStateDir()`), `--twin <dir>` (precedence: `--twin` >
-`GEODE_TWIN_DIR` > `.`), `--verbose` (enables debug logging via `core/log.ts`), `-h`/`--help`.
+`GEODE_TWIN_DIR` > `.`), `--verbose` (enables debug logging via `core/log.ts`), `-h`/`--help` (empty
+`GEODE_STATE_DIR` / `GEODE_TWIN_DIR` count as unset).
 Secrets never go on argv: `--passphrase` and `--admin-token` fail with exit `64`; read from
 `--passphrase-file`, `--admin-token-file`, `GEODE_ADMIN_TOKEN` (admin token only), or TTY
 `promptSecret`.
@@ -110,20 +111,21 @@ Secrets never go on argv: `--passphrase` and `--admin-token` fail with exit `64`
 | `join` | `joinWithAdminFlow` (`plugin/sync/flows.ts`), sets `unlockTimeoutHours = 876_000`, persists key cache (`plugin/plumbing/key-cache.ts`) | `0` ok, `64` bad args, `1` error / wrong vault |
 | `unlock` | `host.unlock(file)` or TTY `unlockVault` (`plugin/plumbing/vault-lock.ts`) | `0` ok, `64` bad args, `78` unconfigured, `1` error |
 | `leave` | Prints `not joined` (`0`) if unconfigured; else `leaveVault` (keeps twin files) | `0` ok, `64` bad args, `1` error |
-| `sync` | Waits for `onReconcilerStarted`, arms `onClean`, exits on first clean cycle (`Sync clean (seq <N>)`) or `--timeout <sec>` (default `120`) | `0` clean, `64` bad args, `78` unconfigured/locked/hold/rekey/blocked/paused/resyncStop, `1` error/timeout |
-| `sync --watch` | Daemon mode: WebSocket replication + `createWatcher` doorbell until `SIGINT`/`SIGTERM`, stop hook, or watcher `onError` | `0` signal, `64` bad args, `78` stop condition, `1` error / watcher failure |
-| `status` | Lock-free read-only probe (`daemon.lock` opened without `create`, `settings.json`, `key-cache.json`, `local-files.json`, `sync-cursor.json`, `countConflictFiles`) | `0` ok, `64` bad args, `1` corrupt JSON / I/O error |
-| `holds` | Lock-free read of `massDeleteHold` from `settings.json` | `0` ok, `64` bad args, `1` error |
+| `sync` | Waits for `onReconcilerStarted`, runs `await syncManager.reconcileNow()`, checks `getDroppedCount()` / `getPendingOps()` + live (else waits for next `onClean`), or `--timeout <sec>` (default `120`) | `0` clean, `64` bad args, `78` unconfigured/locked/hold/rekey-elsewhere/blocked/paused/resyncStop, `1` error/rekey-in-progress/timeout |
+| `sync --watch` | Daemon mode: WebSocket replication + `createWatcher` doorbell (logs `"watch started"`) until `SIGINT`/`SIGTERM`/`AbortSignal`, stop hook, or watcher `onError` | `0` signal/abort, `64` bad args, `78` stop condition, `1` error / watcher failure |
+| `status` | Lock-free read-only probe in `cli/inspect.ts` (`daemon.lock` opened without `create`, `settings.json`, `key-cache.json`, `local-files.json`, `sync-cursor.json`, `countConflictFiles`) | `0` ok, `64` bad args, `1` corrupt JSON / I/O error |
+| `holds` | Lock-free read of `massDeleteHold` from `settings.json` (`cli/inspect.ts`) | `0` ok, `64` bad args, `1` error |
 | `holds resolve` | `--restore-all`, `--delete-all`, or repeatable `--delete <path>` via `SyncManager.resolveMassDeleteHold` | `0` ok, `64` bad args/path, `78` unconfigured/locked/paused, `1` error |
 
 - **Exit codes:** `0` success/signal, `1` transient/runtime error (network, timeout, dropped commit,
-  reconcile/watcher failure), `64` invalid usage (`EX_USAGE`), `78` operator action needed
-  (`EX_CONFIG`: unconfigured, locked without secret, mass-delete hold, remote re-key, blocked
-  version, `resyncStop`, or `pauseAt > 0`).
+  re-key in progress, reconcile/watcher failure), `64` invalid usage (`EX_USAGE`), `78` operator
+  action needed (`EX_CONFIG`: unconfigured, locked without secret, mass-delete hold, remote re-key,
+  blocked version, `resyncStop`, or `pauseAt > 0`).
 - **Log observation in `geode sync`:** `cli/commands.ts` subscribes to `subscribeLog`
   (`plugin/plumbing/log.ts`) and aborts with `1` on `"reconcile failed"` or
-  `"commit dropped after retry limit"` instead of waiting for `--timeout`; on `--timeout`, it prints
-  `syncManager.getDroppedCount()`.
+  `"commit dropped after retry limit"` instead of waiting for `--timeout`; after `reconcileNow()`
+  and on `--timeout`, it checks `syncManager.getDroppedCount()` (catching `CommitFileVanished` drops
+  that do not emit the retry-limit log).
 - **`status` snapshot caveat:** `status` never takes `daemon.lock` and never creates `stateDir` or
   `daemon.lock` on an unconfigured host (omitting vault fields when unconfigured, and printing
   `paused`, `resync_stop`, and `rejoin_incomplete` only when set). When the daemon is running,
@@ -143,7 +145,7 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-WorkingDirectory=%h/vault
+WorkingDirectory=%h/geode
 ExecStart=/usr/bin/env deno task geode sync --watch --twin %h/vault --state-dir %h/.local/state/geode --passphrase-file %h/.config/geode/passphrase
 Restart=on-failure
 RestartSec=10

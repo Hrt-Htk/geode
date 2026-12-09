@@ -28,6 +28,7 @@ Global options:
   -h, --help         Show this help
 `;
 
+const GLOBAL_FLAGS = ["state-dir", "twin", "verbose", "help"];
 const STRING_FLAGS = [
   "state-dir",
   "twin",
@@ -43,26 +44,20 @@ const BOOL_FLAGS = ["verbose", "watch", "restore-all", "delete-all", "help"];
 
 const ALLOWED_FLAGS: Record<CliCommand["kind"], Set<string>> = {
   join: new Set([
-    "state-dir",
-    "twin",
-    "verbose",
-    "help",
+    ...GLOBAL_FLAGS,
     "server",
     "vault",
     "device",
     "admin-token-file",
     "passphrase-file",
   ]),
-  unlock: new Set(["state-dir", "twin", "verbose", "help", "passphrase-file"]),
-  leave: new Set(["state-dir", "twin", "verbose", "help"]),
-  sync: new Set(["state-dir", "twin", "verbose", "help", "watch", "timeout", "passphrase-file"]),
-  status: new Set(["state-dir", "twin", "verbose", "help"]),
-  holds: new Set(["state-dir", "twin", "verbose", "help"]),
+  unlock: new Set([...GLOBAL_FLAGS, "passphrase-file"]),
+  leave: new Set(GLOBAL_FLAGS),
+  sync: new Set([...GLOBAL_FLAGS, "watch", "timeout", "passphrase-file"]),
+  status: new Set(GLOBAL_FLAGS),
+  holds: new Set(GLOBAL_FLAGS),
   "holds-resolve": new Set([
-    "state-dir",
-    "twin",
-    "verbose",
-    "help",
+    ...GLOBAL_FLAGS,
     "passphrase-file",
     "restore-all",
     "delete-all",
@@ -71,7 +66,7 @@ const ALLOWED_FLAGS: Record<CliCommand["kind"], Set<string>> = {
 };
 
 export type ParsedCliArgs =
-  | { ok: true; help: true; command?: string }
+  | { ok: true; help: true }
   | { ok: true; help: false; command: CliCommand }
   | { ok: false; message: string; exitCode: typeof EXIT_USAGE };
 
@@ -99,18 +94,12 @@ function checkAllowedAndValues(
 ): string | null {
   const allowed = ALLOWED_FLAGS[kind];
   for (const flag of STRING_FLAGS) {
-    const val = parsed[flag];
-    if (val === undefined) continue;
-    if (Array.isArray(val)) {
-      if (val.length === 0) continue;
-      if (!allowed.has(flag)) return `unknown flag for ${kind}: --${flag}`;
-      if (val.some((v) => typeof v !== "string" || v.trim() === "")) {
-        return `missing value for --${flag}`;
-      }
-      continue;
-    }
+    const raw = parsed[flag];
+    if (raw === undefined) continue;
+    const values = Array.isArray(raw) ? raw : [raw];
+    if (Array.isArray(raw) && values.length === 0) continue;
     if (!allowed.has(flag)) return `unknown flag for ${kind}: --${flag}`;
-    if (typeof val !== "string" || val.trim() === "") {
+    if (values.some((v) => typeof v !== "string" || v.trim() === "")) {
       return `missing value for --${flag}`;
     }
   }
@@ -225,7 +214,7 @@ export function parseCliArgs(
   if (badFlagError) return usageError(badFlagError);
 
   const pos = parsed._.map(String);
-  if (parsed.help === true) return { ok: true, help: true, command: pos[0] };
+  if (parsed.help === true) return { ok: true, help: true };
   if (pos.length === 0) return usageError(USAGE.trimEnd());
 
   const resolved = resolveCommandKind(pos);
@@ -235,10 +224,10 @@ export function parseCliArgs(
   const flagError = checkAllowedAndValues(resolved.kind, parsed);
   if (flagError) return usageError(flagError);
 
-  const stateDir = (parsed["state-dir"] as string | undefined) ??
-    env.get("GEODE_STATE_DIR") ??
+  const stateDir = (parsed["state-dir"] as string | undefined) ||
+    env.get("GEODE_STATE_DIR") ||
     defaultStateDir();
-  const twinDir = (parsed.twin as string | undefined) ?? env.get("GEODE_TWIN_DIR") ?? ".";
+  const twinDir = (parsed.twin as string | undefined) || env.get("GEODE_TWIN_DIR") || ".";
   return buildCommand(resolved.kind, parsed, {
     stateDir,
     twinDir,

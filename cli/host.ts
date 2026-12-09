@@ -186,6 +186,10 @@ export class HeadlessHost implements SyncSessionHost, VaultLockHost {
     this.events?.onReconcilerStarted?.();
   }
 
+  isRekeyInProgress(): boolean {
+    return this.rekeyInProgress;
+  }
+
   saveSettings(): Promise<void> {
     const body = `${JSON.stringify(this.pluginSettings, null, 2)}\n`;
     const run = this.saveChain.then(async () => {

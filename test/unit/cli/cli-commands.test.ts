@@ -3,17 +3,36 @@
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import { type CliIo, runCliCommand } from "../../../cli/commands.ts";
 import { HeadlessHost, type HeadlessStopReason } from "../../../cli/host.ts";
+import { runHolds, runStatus } from "../../../cli/inspect.ts";
 import { createWatcher } from "../../../cli/watcher.ts";
 import { deriveKeys, makeVerifier } from "../../../core/crypto.ts";
 import { b64encode } from "../../../core/protocol.ts";
-import { log } from "../../../plugin/plumbing/log.ts";
+import { log, subscribeLog } from "../../../plugin/plumbing/log.ts";
 import { DEFAULT_SETTINGS, type PluginSettings } from "../../../plugin/plumbing/settings-types.ts";
 
 const TEST_KDF = { ops: 1, mem: 8192 };
 const realWebSocket = globalThis.WebSocket;
+const realFetch = globalThis.fetch;
+
+function stubOfflineFetch(): void {
+  globalThis.fetch = (() => Promise.resolve(new Response(null, { status: 200 }))) as typeof fetch;
+}
+
+function withTimeout<T>(promise: Promise<T>, label: string, ms = 5_000): Promise<T> {
+  let id: number;
+  const timeout = new Promise<never>((_, reject) => {
+    id = setTimeout(() => reject(new Error(`timed out waiting for ${label}`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(id));
+}
 
 class FakeWebSocket extends EventTarget {
-  static mode: "live" | "blocked" | "rekey" = "live";
+  static readonly CONNECTING = 0;
+  static readonly OPEN = 1;
+  static readonly CLOSING = 2;
+  static readonly CLOSED = 3;
+  static mode: "live" | "blocked" | "rekey" | "rekey-in-progress" = "live";
+  static commits: Array<Record<string, unknown>> = [];
   readyState = 0;
   binaryType = "arraybuffer";
   constructor(_url: string, _protocols?: string | string[]) {
@@ -27,6 +46,19 @@ class FakeWebSocket extends EventTarget {
   send(data: string | ArrayBufferLike): void {
     if (typeof data !== "string") return;
     const msg = JSON.parse(data) as { type: string };
+    if (msg.type === "client_commit") {
+      FakeWebSocket.commits.push(msg as Record<string, unknown>);
+      const seq = FakeWebSocket.commits.length;
+      setTimeout(() => {
+        if (this.readyState === 3) return;
+        this.dispatchEvent(
+          new MessageEvent("message", {
+            data: JSON.stringify({ type: "server_commit_ack", seq, version: seq }),
+          }),
+        );
+      }, 0);
+      return;
+    }
     if (msg.type !== "client_hello") return;
     setTimeout(() => {
       if (this.readyState === 3) return;
@@ -61,6 +93,7 @@ class FakeWebSocket extends EventTarget {
             seq: 0,
             vault_name: "Test Vault",
             server_version: "1.0.0",
+            ...(FakeWebSocket.mode === "rekey-in-progress" ? { rekey: true } : {}),
           }),
         }),
       );
@@ -84,11 +117,10 @@ async function makeDirs() {
   };
 }
 
-function makeIo(promptValue: string | null = null): {
-  io: CliIo;
-  out: string[];
-  err: string[];
-} {
+function makeIo(
+  promptValue: string | null = null,
+  signal?: AbortSignal,
+): { io: CliIo; out: string[]; err: string[] } {
   const out: string[] = [];
   const err: string[] = [];
   return {
@@ -99,6 +131,7 @@ function makeIo(promptValue: string | null = null): {
       stderr: (text: string) => err.push(text),
       promptSecret: () => promptValue,
       env: { get: () => undefined },
+      signal,
     },
   };
 }
@@ -140,10 +173,7 @@ Deno.test("cli-commands - status on unconfigured dir creates nothing and omits v
   const d = await makeDirs();
   try {
     const { io, out } = makeIo();
-    const code = await runCliCommand(
-      { kind: "status", stateDir: d.stateDir, twinDir: d.twinDir, verbose: false },
-      io,
-    );
+    const code = await runStatus(d.stateDir, io);
     assertEquals(code, 0);
     await assertRejects(() => Deno.stat(d.stateDir), Deno.errors.NotFound);
     const text = out.join("");
@@ -182,10 +212,7 @@ Deno.test("cli-commands - status and holds read persisted state while HeadlessHo
     const host = new HeadlessHost(d.twinDir, d.stateDir);
     try {
       const statusIo = makeIo();
-      const statusCode = await runCliCommand(
-        { kind: "status", stateDir: d.stateDir, twinDir: d.twinDir, verbose: false },
-        statusIo.io,
-      );
+      const statusCode = await runStatus(d.stateDir, statusIo.io);
       assertEquals(statusCode, 0);
       const statusOut = statusIo.out.join("");
       assert(statusOut.includes("configured: true"));
@@ -199,10 +226,7 @@ Deno.test("cli-commands - status and holds read persisted state while HeadlessHo
       assert(!statusOut.includes("rejoin_incomplete:"));
 
       const holdsIo = makeIo();
-      const holdsCode = await runCliCommand(
-        { kind: "holds", stateDir: d.stateDir, twinDir: d.twinDir, verbose: false },
-        holdsIo.io,
-      );
+      const holdsCode = runHolds(d.stateDir, holdsIo.io);
       assertEquals(holdsCode, 0);
       const holdsOut = holdsIo.out.join("");
       assert(holdsOut.includes("2 missing of 5 tracked"));
@@ -271,7 +295,23 @@ Deno.test("cli-commands - unlock handles unconfigured 78, passphrase file, cache
       ),
       0,
     );
-    assert(cached.out.join("").includes("Already unlocked"));
+    assert(cached.out.join("").includes("Already unlocked (cached keys valid)"));
+
+    const cachedWithFile = makeIo();
+    assertEquals(
+      await runCliCommand(
+        {
+          kind: "unlock",
+          stateDir: d.stateDir,
+          twinDir: d.twinDir,
+          verbose: false,
+          passphraseFile: passFile,
+        },
+        cachedWithFile.io,
+      ),
+      0,
+    );
+    assert(cachedWithFile.out.join("").includes("Already unlocked (cached keys valid)"));
   } finally {
     d.cleanup();
   }
@@ -318,7 +358,6 @@ Deno.test("cli-commands - leave handles unconfigured with 0 and clears configure
 Deno.test("cli-commands - sync and sync --watch return 78 on pre-start guards", async () => {
   const d = await makeDirs();
   try {
-    // Unconfigured
     assertEquals(
       await runCliCommand(
         {
@@ -391,21 +430,20 @@ Deno.test("cli-commands - sync and sync --watch return 78 on pre-start guards", 
   }
 });
 
-Deno.test({
-  name:
-    "cli-commands - sync one-pass completes clean, aborts 78 on stop, 1 on failure log or timeout",
-  sanitizeOps: false,
-  sanitizeResources: false,
-  async fn() {
-    const d = await makeDirs();
-    globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket;
-    try {
-      const { passFile } = await seedConfiguredState(d.stateDir);
+Deno.test("cli-commands - sync one-pass commits twin files, exits 1 on rekey-in-progress, CommitFileVanished, log error, timeout, 78 on stop", async () => {
+  const d = await makeDirs();
+  globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket;
+  stubOfflineFetch();
+  try {
+    const { passFile } = await seedConfiguredState(d.stateDir);
+    await Deno.writeTextFile(`${d.twinDir}/local.md`, "hello world");
 
-      // 1. Clean one-pass via FakeWebSocket -> live -> startReconciler -> onClean
-      FakeWebSocket.mode = "live";
-      const ok = makeIo();
-      const okCode = await runCliCommand(
+    // 1. Clean one-pass commits local.md before returning 0
+    FakeWebSocket.mode = "live";
+    FakeWebSocket.commits = [];
+    const ok = makeIo();
+    const okCode = await withTimeout(
+      runCliCommand(
         {
           kind: "sync",
           stateDir: d.stateDir,
@@ -416,14 +454,18 @@ Deno.test({
           passphraseFile: passFile,
         },
         ok.io,
-      );
-      assertEquals(okCode, 0);
-      assert(ok.out.join("").includes("Sync clean"));
+      ),
+      "sync one-pass clean",
+    );
+    assertEquals(okCode, 0);
+    assertEquals(FakeWebSocket.commits.length, 1);
+    assert(ok.out.join("").includes("Sync clean (seq 1)"));
 
-      // 2. Blocked server version -> onStop("blocked") -> 78
-      FakeWebSocket.mode = "blocked";
-      const blocked = makeIo();
-      const blockedCode = await runCliCommand(
+    // 2. Re-key in progress -> exits 1 immediately with message
+    FakeWebSocket.mode = "rekey-in-progress";
+    const rekeyProg = makeIo();
+    const rekeyProgCode = await withTimeout(
+      runCliCommand(
         {
           kind: "sync",
           stateDir: d.stateDir,
@@ -433,40 +475,104 @@ Deno.test({
           timeoutSec: 5,
           passphraseFile: passFile,
         },
-        blocked.io,
-      );
-      assertEquals(blockedCode, 78);
+        rekeyProg.io,
+      ),
+      "sync rekey-in-progress",
+    );
+    assertEquals(rekeyProgCode, 1);
+    assert(rekeyProg.err.join("").includes("re-key in progress, retry later"));
 
-      // 3. Rekey elsewhere -> onStop("rekey-elsewhere") -> 78
-      FakeWebSocket.mode = "rekey";
-      const rekeyed = makeIo();
-      const rekeyCode = await runCliCommand(
-        {
-          kind: "sync",
-          stateDir: d.stateDir,
-          twinDir: d.twinDir,
-          verbose: false,
-          watch: false,
-          timeoutSec: 5,
-          passphraseFile: passFile,
-        },
-        rekeyed.io,
-      );
-      assertEquals(rekeyCode, 78);
-
-      // 4. Timeout -> 1 with dropped count
-      await seedConfiguredState(d.stateDir);
-      class SilentWebSocket extends EventTarget {
-        readyState = 0;
-        binaryType = "arraybuffer";
-        send(): void {}
-        close(): void {
-          this.readyState = 3;
-        }
+    // 3. CommitFileVanished -> dropped without retry log -> exits 1 immediately with dropped count
+    FakeWebSocket.mode = "live";
+    await Deno.writeTextFile(`${d.twinDir}/vanish.md`, "bye");
+    let vanished = false;
+    const unsubVanish = subscribeLog((entry) => {
+      if (!vanished && entry.msg === "reconciler found ops") {
+        vanished = true;
+        Deno.removeSync(`${d.twinDir}/vanish.md`);
       }
-      globalThis.WebSocket = SilentWebSocket as unknown as typeof WebSocket;
-      const timed = makeIo();
-      const timeoutCode = await runCliCommand(
+    });
+    const vanishRes = makeIo();
+    try {
+      const vanishCode = await withTimeout(
+        runCliCommand(
+          {
+            kind: "sync",
+            stateDir: d.stateDir,
+            twinDir: d.twinDir,
+            verbose: false,
+            watch: false,
+            timeoutSec: 5,
+            passphraseFile: passFile,
+          },
+          vanishRes.io,
+        ),
+        "sync CommitFileVanished",
+      );
+      assertEquals(vanishCode, 1);
+      assert(vanishRes.err.join("").includes("1 dropped"));
+    } finally {
+      unsubVanish();
+    }
+
+    // 4. Blocked server version -> onStop("blocked") -> 78
+    FakeWebSocket.mode = "blocked";
+    const blocked = makeIo();
+    assertEquals(
+      await withTimeout(
+        runCliCommand(
+          {
+            kind: "sync",
+            stateDir: d.stateDir,
+            twinDir: d.twinDir,
+            verbose: false,
+            watch: false,
+            timeoutSec: 5,
+            passphraseFile: passFile,
+          },
+          blocked.io,
+        ),
+        "sync blocked",
+      ),
+      78,
+    );
+
+    // 5. Rekey elsewhere -> onStop("rekey-elsewhere") -> 78
+    FakeWebSocket.mode = "rekey";
+    const rekeyed = makeIo();
+    assertEquals(
+      await withTimeout(
+        runCliCommand(
+          {
+            kind: "sync",
+            stateDir: d.stateDir,
+            twinDir: d.twinDir,
+            verbose: false,
+            watch: false,
+            timeoutSec: 5,
+            passphraseFile: passFile,
+          },
+          rekeyed.io,
+        ),
+        "sync rekey-elsewhere",
+      ),
+      78,
+    );
+
+    // 6. Timeout -> 1 with dropped count
+    await seedConfiguredState(d.stateDir);
+    class SilentWebSocket extends EventTarget {
+      readyState = 0;
+      binaryType = "arraybuffer";
+      send(): void {}
+      close(): void {
+        this.readyState = 3;
+      }
+    }
+    globalThis.WebSocket = SilentWebSocket as unknown as typeof WebSocket;
+    const timed = makeIo();
+    const timeoutCode = await withTimeout(
+      runCliCommand(
         {
           kind: "sync",
           stateDir: d.stateDir,
@@ -477,44 +583,82 @@ Deno.test({
           passphraseFile: passFile,
         },
         timed.io,
-      );
-      assertEquals(timeoutCode, 1);
-      assert(timed.err.join("").includes("dropped"));
+      ),
+      "sync timeout",
+    );
+    assertEquals(timeoutCode, 1);
+    assert(timed.err.join("").includes("dropped"));
 
-      // 5. Log failure ("reconcile failed") -> 1 immediately
-      const logFail = makeIo();
-      const pending = runCliCommand(
-        {
-          kind: "sync",
-          stateDir: d.stateDir,
-          twinDir: d.twinDir,
-          verbose: false,
-          watch: false,
-          timeoutSec: 10,
-          passphraseFile: passFile,
-        },
-        logFail.io,
-      );
-      setTimeout(() => log.error("reconcile failed", { error: "disk error" }), 20);
-      assertEquals(await pending, 1);
+    // 7. Log failure ("reconcile failed") -> 1 immediately
+    const logFail = makeIo();
+    const pending = runCliCommand(
+      {
+        kind: "sync",
+        stateDir: d.stateDir,
+        twinDir: d.twinDir,
+        verbose: false,
+        watch: false,
+        timeoutSec: 10,
+        passphraseFile: passFile,
+      },
+      logFail.io,
+    );
+    const timer = setTimeout(() => log.error("reconcile failed", { error: "disk error" }), 20);
+    try {
+      assertEquals(await withTimeout(pending, "sync log failure"), 1);
     } finally {
-      globalThis.WebSocket = realWebSocket;
-      d.cleanup();
+      clearTimeout(timer);
     }
-  },
+  } finally {
+    globalThis.WebSocket = realWebSocket;
+    globalThis.fetch = realFetch;
+    d.cleanup();
+  }
 });
 
-Deno.test({
-  name: "cli-commands - sync --watch exits 78 on stop and 1 on watcher error",
-  sanitizeOps: false,
-  sanitizeResources: false,
-  async fn() {
-    const d = await makeDirs();
-    globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket;
+Deno.test("cli-commands - sync --watch logs watch started, stops cleanly on AbortSignal, exits 78 on stop, 1 on watcher error", async () => {
+  const d = await makeDirs();
+  globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket;
+  try {
+    const { passFile } = await seedConfiguredState(d.stateDir);
+
+    // 1. AbortSignal stops --watch cleanly with exit 0 and releases daemon.lock
+    FakeWebSocket.mode = "live";
+    const controller = new AbortController();
+    let watchStartedResolve!: () => void;
+    const watchStarted = new Promise<void>((r) => {
+      watchStartedResolve = r;
+    });
+    const unsubWatch = subscribeLog((entry) => {
+      if (entry.msg === "watch started") watchStartedResolve();
+    });
+    const abortIo = makeIo(null, controller.signal);
+    const runPromise = runCliCommand(
+      {
+        kind: "sync",
+        stateDir: d.stateDir,
+        twinDir: d.twinDir,
+        verbose: false,
+        watch: true,
+        timeoutSec: 120,
+        passphraseFile: passFile,
+      },
+      abortIo.io,
+    );
     try {
-      const { passFile } = await seedConfiguredState(d.stateDir);
-      FakeWebSocket.mode = "blocked";
-      const codeBlocked = await runCliCommand(
+      await withTimeout(watchStarted, "watch started");
+      controller.abort();
+      assertEquals(await withTimeout(runPromise, "watch abort"), 0);
+      const checkLock = new HeadlessHost(d.twinDir, d.stateDir);
+      await checkLock.shutdown();
+    } finally {
+      unsubWatch();
+    }
+
+    // 2. Blocked -> 78
+    FakeWebSocket.mode = "blocked";
+    const codeBlocked = await withTimeout(
+      runCliCommand(
         {
           kind: "sync",
           stateDir: d.stateDir,
@@ -525,26 +669,25 @@ Deno.test({
           passphraseFile: passFile,
         },
         makeIo().io,
-      );
-      assertEquals(codeBlocked, 78);
+      ),
+      "watch blocked",
+    );
+    assertEquals(codeBlocked, 78);
 
-      // Watcher error -> exits 1
-      FakeWebSocket.mode = "live";
-      const realWatchFs = Deno.watchFs;
-      Deno.watchFs = (() => {
+    // 3. Watcher error -> 1
+    FakeWebSocket.mode = "live";
+    const realWatchFs = Deno.watchFs;
+    Deno.watchFs = (() => ({
+      close() {},
+      [Symbol.asyncIterator]() {
         return {
-          close() {},
-          [Symbol.asyncIterator]() {
-            return {
-              next() {
-                return Promise.reject(new Error("ENOSPC"));
-              },
-            };
-          },
-        } as unknown as Deno.FsWatcher;
-      }) as typeof Deno.watchFs;
-      try {
-        const codeWatchErr = await runCliCommand(
+          next: () => Promise.reject(new Error("ENOSPC")),
+        };
+      },
+    })) as unknown as typeof Deno.watchFs;
+    try {
+      const codeWatchErr = await withTimeout(
+        runCliCommand(
           {
             kind: "sync",
             stateDir: d.stateDir,
@@ -555,16 +698,17 @@ Deno.test({
             passphraseFile: passFile,
           },
           makeIo().io,
-        );
-        assertEquals(codeWatchErr, 1);
-      } finally {
-        Deno.watchFs = realWatchFs;
-      }
+        ),
+        "watch error",
+      );
+      assertEquals(codeWatchErr, 1);
     } finally {
-      globalThis.WebSocket = realWebSocket;
-      d.cleanup();
+      Deno.watchFs = realWatchFs;
     }
-  },
+  } finally {
+    globalThis.WebSocket = realWebSocket;
+    d.cleanup();
+  }
 });
 
 Deno.test("cli-commands - HeadlessHost events passthrough and watcher onError callback", async () => {
@@ -592,6 +736,10 @@ Deno.test("cli-commands - HeadlessHost events passthrough and watcher onError ca
     }
 
     const errors: unknown[] = [];
+    let errorDone!: () => void;
+    const gotError = new Promise<void>((r) => {
+      errorDone = r;
+    });
     const realWatchFs = Deno.watchFs;
     Deno.watchFs = (() => ({
       close() {},
@@ -604,10 +752,13 @@ Deno.test("cli-commands - HeadlessHost events passthrough and watcher onError ca
     const watcher = createWatcher({
       twinDir: d.twinDir,
       scan: () => {},
-      onError: (e) => errors.push(e),
+      onError: (e) => {
+        errors.push(e);
+        errorDone();
+      },
     });
     try {
-      await new Promise((r) => setTimeout(r, 20));
+      await gotError;
       assertEquals(errors.length, 1);
     } finally {
       Deno.watchFs = realWatchFs;
@@ -618,21 +769,27 @@ Deno.test("cli-commands - HeadlessHost events passthrough and watcher onError ca
   }
 });
 
-Deno.test("cli-commands - holds resolve validates no-hold, pauseAt 78, and unknown --delete path 64", async () => {
+Deno.test("cli-commands - holds resolve succeeds on active hold, validates no-hold, pauseAt 78, and unknown --delete 64", async () => {
   const d = await makeDirs();
+  globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket;
+  stubOfflineFetch();
   try {
+    FakeWebSocket.mode = "live";
     const { passFile } = await seedConfiguredState(d.stateDir);
     assertEquals(
-      await runCliCommand(
-        {
-          kind: "holds-resolve",
-          stateDir: d.stateDir,
-          twinDir: d.twinDir,
-          verbose: false,
-          passphraseFile: passFile,
-          mode: { kind: "restore-all" },
-        },
-        makeIo().io,
+      await withTimeout(
+        runCliCommand(
+          {
+            kind: "holds-resolve",
+            stateDir: d.stateDir,
+            twinDir: d.twinDir,
+            verbose: false,
+            passphraseFile: passFile,
+            mode: { kind: "restore-all" },
+          },
+          makeIo().io,
+        ),
+        "holds-resolve no hold",
       ),
       0,
     );
@@ -642,16 +799,19 @@ Deno.test("cli-commands - holds resolve validates no-hold, pauseAt 78, and unkno
       massDeleteHold: { files: [{ path: "a.md", mtime: 1 }], totalTracked: 1, detectedAt: 1 },
     });
     assertEquals(
-      await runCliCommand(
-        {
-          kind: "holds-resolve",
-          stateDir: d.stateDir,
-          twinDir: d.twinDir,
-          verbose: false,
-          passphraseFile: passFile,
-          mode: { kind: "restore-all" },
-        },
-        makeIo().io,
+      await withTimeout(
+        runCliCommand(
+          {
+            kind: "holds-resolve",
+            stateDir: d.stateDir,
+            twinDir: d.twinDir,
+            verbose: false,
+            passphraseFile: passFile,
+            mode: { kind: "restore-all" },
+          },
+          makeIo().io,
+        ),
+        "holds-resolve pauseAt",
       ),
       78,
     );
@@ -661,20 +821,49 @@ Deno.test("cli-commands - holds resolve validates no-hold, pauseAt 78, and unkno
       massDeleteHold: { files: [{ path: "a.md", mtime: 1 }], totalTracked: 1, detectedAt: 1 },
     });
     assertEquals(
-      await runCliCommand(
+      await withTimeout(
+        runCliCommand(
+          {
+            kind: "holds-resolve",
+            stateDir: d.stateDir,
+            twinDir: d.twinDir,
+            verbose: false,
+            passphraseFile: passFile,
+            mode: { kind: "delete", paths: ["missing.md"] },
+          },
+          makeIo().io,
+        ),
+        "holds-resolve unknown --delete",
+      ),
+      64,
+    );
+
+    // Active hold with a.md present on disk -> --restore-all clears hold and returns 0
+    await Deno.writeTextFile(`${d.twinDir}/a.md`, "restored");
+    const resolveIo = makeIo();
+    const resolveCode = await withTimeout(
+      runCliCommand(
         {
           kind: "holds-resolve",
           stateDir: d.stateDir,
           twinDir: d.twinDir,
           verbose: false,
           passphraseFile: passFile,
-          mode: { kind: "delete", paths: ["missing.md"] },
+          mode: { kind: "restore-all" },
         },
-        makeIo().io,
+        resolveIo.io,
       ),
-      64,
+      "holds-resolve active hold",
     );
+    assertEquals(resolveCode, 0);
+    assert(resolveIo.out.join("").includes("Resolved hold: restored 1, deleted 0"));
+    const saved = JSON.parse(
+      await Deno.readTextFile(`${d.stateDir}/settings.json`),
+    ) as PluginSettings;
+    assertEquals(saved.massDeleteHold, null);
   } finally {
+    globalThis.WebSocket = realWebSocket;
+    globalThis.fetch = realFetch;
     d.cleanup();
   }
 });

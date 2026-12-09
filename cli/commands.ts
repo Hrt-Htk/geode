@@ -1,18 +1,18 @@
-// #130: headless CLI command handlers reusing the plugin sync engine.
+// #130: headless CLI command drivers backed by HeadlessHost.
 
 import { formatError, log, subscribeLog } from "../plugin/plumbing/log.ts";
-import { isCacheValid, loadKeyCache, saveKeyCache } from "../plugin/plumbing/key-cache.ts";
+import { saveKeyCache } from "../plugin/plumbing/key-cache.ts";
 import { isConfigured, type PluginSettings } from "../plugin/plumbing/settings-types.ts";
-import { loadPersistedState } from "../plugin/plumbing/state-persistence.ts";
 import { leaveVault, unlockVault } from "../plugin/plumbing/vault-lock.ts";
-import { countConflictFiles } from "../plugin/sync/conflict-list.ts";
 import { joinWithAdminFlow } from "../plugin/sync/flows.ts";
 import { MASS_DELETE_NEEDS_RESUME } from "../plugin/sync/mass-delete-hold.ts";
 import { rejoinResultText } from "../plugin/ui/setup-wizard-logic.ts";
-import { HeadlessHost, type HeadlessHostEvents, loadSettings } from "./host.ts";
+import { HeadlessHost, type HeadlessHostEvents } from "./host.ts";
+import { type InspectIo, runHolds, runStatus } from "./inspect.ts";
 import { createWatcher } from "./watcher.ts";
 
 const YEAR_HOURS_100 = 876_000;
+const DEFAULT_TIMEOUT_SEC = 120;
 const FAILURE_LOG_MSGS = new Set(["reconcile failed", "commit dropped after retry limit"]);
 
 export type HoldsResolveMode =
@@ -37,60 +37,33 @@ export type CliCommand =
   | (BaseCmd & { kind: "holds" })
   | (BaseCmd & { kind: "holds-resolve"; passphraseFile?: string; mode: HoldsResolveMode });
 
-export interface CliIo {
-  stdout: (text: string) => void;
-  stderr: (text: string) => void;
+export interface CliIo extends InspectIo {
   promptSecret: (label: string) => string | null;
   env: { get(key: string): string | undefined };
+  signal?: AbortSignal;
 }
 
-const normDir = (dir: string) => dir.replace(/\/+$/, "") || "/";
 const readSecretFile = async (p: string) => (await Deno.readTextFile(p)).replace(/\r?\n$/, "");
 
-function createSettler(): { promise: Promise<number>; settle: (code: number) => void } {
-  let done!: (code: number) => void;
+function createSettler<T = number>(): {
+  promise: Promise<T>;
+  settle: (value: T) => void;
+  isSettled: () => boolean;
+} {
+  let done!: (value: T) => void;
   let settled = false;
-  const promise = new Promise<number>((r) => {
+  const promise = new Promise<T>((r) => {
     done = r;
   });
   return {
     promise,
-    settle: (code: number) => {
+    isSettled: () => settled,
+    settle: (value: T) => {
       if (settled) return;
       settled = true;
-      done(code);
+      done(value);
     },
   };
-}
-
-function isDaemonRunning(stateDir: string): boolean {
-  try {
-    const file = Deno.openSync(`${normDir(stateDir)}/daemon.lock`, { read: true, write: true });
-    try {
-      return !file.tryLockSync(true);
-    } finally {
-      file.close();
-    }
-  } catch (error) {
-    if (error instanceof Deno.errors.NotFound) return false;
-    throw error;
-  }
-}
-
-function readKeyCacheStatus(
-  stateDir: string,
-  timeoutHours: number,
-): "valid" | "expired" | "missing" {
-  const path = `${normDir(stateDir)}/key-cache.json`;
-  const cached = loadKeyCache(() => {
-    try {
-      return Deno.readTextFileSync(path);
-    } catch (error) {
-      if (error instanceof Deno.errors.NotFound) return null;
-      throw error;
-    }
-  });
-  return !cached ? "missing" : isCacheValid(cached, timeoutHours) ? "valid" : "expired";
 }
 
 function preStartStopReason(settings: PluginSettings, checkHold: boolean): string | null {
@@ -106,8 +79,12 @@ async function unlockHeadless(
   passphraseFile: string | undefined,
   promptSecret: (label: string) => string | null,
 ): Promise<{ unlocked: boolean; usedCache: boolean; reason?: string }> {
-  if (await host.unlock(passphraseFile)) return { unlocked: true, usedCache: !passphraseFile };
-  if (passphraseFile) return { unlocked: false, usedCache: false, reason: "incorrect passphrase" };
+  if (await host.unlock()) return { unlocked: true, usedCache: true };
+  if (passphraseFile) {
+    return (await host.unlock(passphraseFile))
+      ? { unlocked: true, usedCache: false }
+      : { unlocked: false, usedCache: false, reason: "incorrect passphrase" };
+  }
   const secret = promptSecret("Passphrase: ");
   if (!secret) {
     return {
@@ -252,33 +229,54 @@ function runLeave(cmd: Extract<CliCommand, { kind: "leave" }>, io: CliIo): Promi
   });
 }
 
-function runSyncOnePass(cmd: Extract<CliCommand, { kind: "sync" }>, io: CliIo): Promise<number> {
-  const { promise, settle } = createSettler();
-  let cleanArmed = false;
-  let hostRef: HeadlessHost | null = null;
-  const unsub = subscribeLog((entry) => {
+function subscribeFailureLogs(io: CliIo, onFail: () => void): () => void {
+  return subscribeLog((entry) => {
     if (FAILURE_LOG_MSGS.has(entry.msg)) {
       io.stderr(`sync failed: ${entry.msg}\n`);
-      settle(1);
+      onFail();
     }
   });
+}
+
+async function finishAfterReconcile(
+  host: HeadlessHost,
+  outcome: ReturnType<typeof createSettler<number>>,
+  armClean: () => void,
+  onSuccess: () => void,
+  io: CliIo,
+): Promise<number> {
+  await Promise.race([host.syncManager!.reconcileNow(), outcome.promise]);
+  if (outcome.isSettled()) return await outcome.promise;
+  const dropped = host.syncManager?.getDroppedCount() ?? 0;
+  if (dropped > 0) {
+    io.stderr(`sync failed: ${dropped} dropped\n`);
+    return 1;
+  }
+  if ((host.syncManager?.getPendingOps().length ?? 0) === 0 && host.transport?.isLive()) {
+    onSuccess();
+    return 0;
+  }
+  armClean();
+  return await outcome.promise;
+}
+
+function runSyncOnePass(cmd: Extract<CliCommand, { kind: "sync" }>, io: CliIo): Promise<number> {
+  const outcome = createSettler<number>();
+  const started = createSettler<void>();
+  let cleanArmed = false;
+  let hostRef: HeadlessHost | null = null;
+  const printClean = () => io.stdout(`Sync clean (seq ${hostRef?.state?.getSyncCursor() ?? 0})\n`);
+  const unsub = subscribeFailureLogs(io, () => outcome.settle(1));
   const events: HeadlessHostEvents = {
     onStop: (reason) => {
       io.stderr(`sync stopped (${reason})\n`);
-      settle(78);
+      outcome.settle(78);
     },
-    onReconcilerStarted: () => {
-      cleanArmed = true;
-    },
+    onReconcilerStarted: () => started.settle(),
     onClean: () => {
       if (!cleanArmed) return;
-      if ((hostRef?.syncManager?.getDroppedCount() ?? 0) > 0) {
-        io.stderr("sync failed: commit dropped\n");
-        settle(1);
-        return;
-      }
-      io.stdout(`Sync clean (seq ${hostRef?.state?.getSyncCursor() ?? 0})\n`);
-      settle(0);
+      printClean();
+      outcome.settle(0);
     },
   };
   return withHost(cmd, io, async (host) => {
@@ -286,11 +284,26 @@ function runSyncOnePass(cmd: Extract<CliCommand, { kind: "sync" }>, io: CliIo): 
     const timer = setTimeout(() => {
       const dropped = host.syncManager?.getDroppedCount() ?? 0;
       io.stderr(`sync timed out after ${cmd.timeoutSec}s (dropped: ${dropped})\n`);
-      settle(1);
+      outcome.settle(1);
     }, cmd.timeoutSec * 1000);
     try {
       const stopCode = await prepareSyncHost(host, cmd.passphraseFile, true, io);
-      return stopCode ?? await promise;
+      if (stopCode !== null) return stopCode;
+      await Promise.race([started.promise, outcome.promise]);
+      if (outcome.isSettled()) return await outcome.promise;
+      if (host.isRekeyInProgress()) {
+        io.stderr("re-key in progress, retry later\n");
+        return 1;
+      }
+      return await finishAfterReconcile(
+        host,
+        outcome,
+        () => {
+          cleanArmed = true;
+        },
+        printClean,
+        io,
+      );
     } catch (error) {
       io.stderr(`sync failed: ${formatError(error)}\n`);
       return 1;
@@ -302,7 +315,8 @@ function runSyncOnePass(cmd: Extract<CliCommand, { kind: "sync" }>, io: CliIo): 
 }
 
 function runSyncWatch(cmd: Extract<CliCommand, { kind: "sync" }>, io: CliIo): Promise<number> {
-  const { promise, settle } = createSettler();
+  if (io.signal?.aborted) return Promise.resolve(0);
+  const { promise, settle, isSettled } = createSettler();
   const events: HeadlessHostEvents = {
     onStop: (reason) => {
       io.stderr(`watch stopped (${reason})\n`);
@@ -310,13 +324,15 @@ function runSyncWatch(cmd: Extract<CliCommand, { kind: "sync" }>, io: CliIo): Pr
     },
   };
   return withHost(cmd, io, async (host) => {
-    const onSig = () => settle(0);
+    const onStopSignal = () => settle(0);
     let watcher: ReturnType<typeof createWatcher> | null = null;
-    Deno.addSignalListener("SIGINT", onSig);
-    Deno.addSignalListener("SIGTERM", onSig);
+    Deno.addSignalListener("SIGINT", onStopSignal);
+    Deno.addSignalListener("SIGTERM", onStopSignal);
+    io.signal?.addEventListener("abort", onStopSignal, { once: true });
     try {
       const stopCode = await prepareSyncHost(host, cmd.passphraseFile, true, io);
       if (stopCode !== null) return stopCode;
+      if (isSettled() || io.signal?.aborted) return await promise;
       watcher = createWatcher({
         twinDir: cmd.twinDir,
         scan: () => host.syncManager?.reconcileNow(),
@@ -325,84 +341,18 @@ function runSyncWatch(cmd: Extract<CliCommand, { kind: "sync" }>, io: CliIo): Pr
           settle(1);
         },
       });
+      log.info("watch started");
       return await promise;
     } catch (error) {
       io.stderr(`watch failed: ${formatError(error)}\n`);
       return 1;
     } finally {
-      Deno.removeSignalListener("SIGINT", onSig);
-      Deno.removeSignalListener("SIGTERM", onSig);
+      io.signal?.removeEventListener("abort", onStopSignal);
+      Deno.removeSignalListener("SIGINT", onStopSignal);
+      Deno.removeSignalListener("SIGTERM", onStopSignal);
       await watcher?.stop();
     }
   }, events);
-}
-
-async function runStatus(cmd: Extract<CliCommand, { kind: "status" }>, io: CliIo): Promise<number> {
-  try {
-    const dir = normDir(cmd.stateDir);
-    const settings = loadSettings(`${dir}/settings.json`);
-    const configured = isConfigured(settings);
-    const lines = [
-      `state_dir: ${cmd.stateDir}`,
-      `configured: ${configured}`,
-      `daemon: ${isDaemonRunning(cmd.stateDir) ? "running" : "stopped"}`,
-    ];
-    if (!configured) {
-      io.stdout(`${lines.join("\n")}\n`);
-      return 0;
-    }
-    const persisted = await loadPersistedState((p) => Deno.readFile(p), {
-      localFiles: `${dir}/local-files.json`,
-      cursor: `${dir}/sync-cursor.json`,
-    });
-    const active = (persisted.persisted ?? []).filter((r) => !r.deleted);
-    const hold = settings.massDeleteHold;
-    lines.push(
-      `server: ${settings.serverUrl}`,
-      `vault: ${
-        settings.vaultName ? `${settings.vaultName} (${settings.vaultId})` : settings.vaultId
-      }`,
-      `device: ${settings.deviceName || settings.deviceId}`,
-      `key_cache: ${readKeyCacheStatus(cmd.stateDir, settings.unlockTimeoutHours)}`,
-      `cursor_seq: ${persisted.persistedCursor ?? 0}`,
-      `tracked_files: ${active.length}`,
-      `last_backup: ${
-        persisted.lastBackupAt > 0 ? new Date(persisted.lastBackupAt).toLocaleString() : "never"
-      }`,
-      `conflicts: ${countConflictFiles(active)}`,
-    );
-    if (settings.pauseAt > 0) lines.push(`paused: ${new Date(settings.pauseAt).toLocaleString()}`);
-    if (settings.resyncStop !== "") lines.push(`resync_stop: ${settings.resyncStop}`);
-    if (settings.rejoinIncomplete) lines.push("rejoin_incomplete: true");
-    lines.push(
-      `mass_delete_hold: ${
-        hold ? `${hold.files.length} missing of ${hold.totalTracked} tracked` : "none"
-      }`,
-    );
-    io.stdout(`${lines.join("\n")}\n`);
-    return 0;
-  } catch (error) {
-    io.stderr(`status failed: ${formatError(error)}\n`);
-    return 1;
-  }
-}
-
-function runHolds(cmd: Extract<CliCommand, { kind: "holds" }>, io: CliIo): number {
-  try {
-    const hold = loadSettings(`${normDir(cmd.stateDir)}/settings.json`).massDeleteHold;
-    if (!hold) {
-      io.stdout("No mass-delete hold.\n");
-      return 0;
-    }
-    const header =
-      `Mass-delete hold: ${hold.files.length} missing of ${hold.totalTracked} tracked ` +
-      `(detected ${new Date(hold.detectedAt).toLocaleString()})`;
-    io.stdout(`${[header, ...hold.files.map((f) => f.path)].join("\n")}\n`);
-    return 0;
-  } catch (error) {
-    io.stderr(`holds failed: ${formatError(error)}\n`);
-    return 1;
-  }
 }
 
 function resolveDeletePaths(
@@ -426,15 +376,29 @@ function runHoldsResolve(
   cmd: Extract<CliCommand, { kind: "holds-resolve" }>,
   io: CliIo,
 ): Promise<number> {
-  const { promise, settle } = createSettler();
+  const outcome = createSettler<number>();
+  let holdCleared = false;
   let cleanArmed = false;
+  let summary = "";
+  const printSummary = () => io.stdout(`${summary}\n`);
+  const unsub = subscribeFailureLogs(io, () => outcome.settle(1));
   const events: HeadlessHostEvents = {
-    onStop: () => settle(78),
+    onStop: (reason) => {
+      if (reason === "mass-delete-hold" && !holdCleared) return;
+      outcome.settle(78);
+    },
     onClean: () => {
-      if (cleanArmed) settle(0);
+      if (!cleanArmed) return;
+      printSummary();
+      outcome.settle(0);
     },
   };
   return withHost(cmd, io, async (host) => {
+    const timer = setTimeout(() => {
+      const dropped = host.syncManager?.getDroppedCount() ?? 0;
+      io.stderr(`holds resolve timed out after ${DEFAULT_TIMEOUT_SEC}s (dropped: ${dropped})\n`);
+      outcome.settle(1);
+    }, DEFAULT_TIMEOUT_SEC * 1000);
     try {
       const stopCode = await prepareSyncHost(host, cmd.passphraseFile, false, io);
       if (stopCode !== null) return stopCode;
@@ -445,17 +409,26 @@ function runHoldsResolve(
       }
       const deletePaths = resolveDeletePaths(cmd.mode, hold.files.map((f) => f.path), io);
       if (deletePaths === null) return 64;
-      cleanArmed = true;
-      await host.syncManager!.resolveMassDeleteHold(deletePaths);
-      const code = await promise;
-      if (code !== 0) return code;
       const deleted = new Set(deletePaths).size;
-      io.stdout(`Resolved hold: restored ${hold.files.length - deleted}, deleted ${deleted}\n`);
-      return 0;
+      summary = `Resolved hold: restored ${hold.files.length - deleted}, deleted ${deleted}`;
+      await host.syncManager!.resolveMassDeleteHold(deletePaths);
+      holdCleared = true;
+      return await finishAfterReconcile(
+        host,
+        outcome,
+        () => {
+          cleanArmed = true;
+        },
+        printSummary,
+        io,
+      );
     } catch (error) {
       const msg = formatError(error);
       io.stderr(`holds resolve failed: ${msg}\n`);
       return msg.includes(MASS_DELETE_NEEDS_RESUME) ? 78 : 1;
+    } finally {
+      clearTimeout(timer);
+      unsub();
     }
   }, events);
 }
@@ -471,9 +444,9 @@ export function runCliCommand(cmd: CliCommand, io: CliIo): Promise<number> {
     case "sync":
       return cmd.watch ? runSyncWatch(cmd, io) : runSyncOnePass(cmd, io);
     case "status":
-      return runStatus(cmd, io);
+      return runStatus(cmd.stateDir, io);
     case "holds":
-      return Promise.resolve(runHolds(cmd, io));
+      return Promise.resolve(runHolds(cmd.stateDir, io));
     case "holds-resolve":
       return runHoldsResolve(cmd, io);
   }

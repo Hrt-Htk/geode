@@ -59,6 +59,16 @@ Deno.test("cli-args - stateDir and twinDir fall back to GEODE env then defaults"
     assertEquals(fromEnv.command.twinDir, "/tmp/env-twin");
   }
 
+  const fromEmptyEnv = parseCliArgs(
+    ["status"],
+    makeEnv({ GEODE_STATE_DIR: "", GEODE_TWIN_DIR: "" }),
+  );
+  assertEquals(fromEmptyEnv.ok, true);
+  if (fromEmptyEnv.ok && !fromEmptyEnv.help) {
+    assertEquals(fromEmptyEnv.command.stateDir, defaultStateDir());
+    assertEquals(fromEmptyEnv.command.twinDir, ".");
+  }
+
   const fromDefault = parseCliArgs(["status"], makeEnv({}));
   assertEquals(fromDefault.ok, true);
   if (fromDefault.ok && !fromDefault.help) {
@@ -161,8 +171,8 @@ Deno.test("cli-args - sync defaults and --help handling", () => {
   }
 
   const help = parseCliArgs(["--help"], makeEnv());
-  assertEquals(help, { ok: true, help: true, command: undefined });
+  assertEquals(help, { ok: true, help: true });
 
   const subHelp = parseCliArgs(["sync", "-h"], makeEnv());
-  assertEquals(subHelp, { ok: true, help: true, command: "sync" });
+  assertEquals(subHelp, { ok: true, help: true });
 });

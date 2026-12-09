@@ -43,8 +43,6 @@ class FakeWebSocket extends EventTarget {
 
 Deno.test({
   name: "session-reconciler-hook - fires onReconcilerStarted after startReconciler on live",
-  sanitizeOps: false,
-  sanitizeResources: false,
   async fn() {
     globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket;
     try {
