@@ -30,12 +30,20 @@ import { DiskVault } from "./disk-vault.ts";
 
 const KEY_CACHE_KEY = "key-cache";
 
+export type HeadlessStopReason = "mass-delete-hold" | "rekey-elsewhere" | "blocked";
+
+export interface HeadlessHostEvents {
+  onStop?: (reason: HeadlessStopReason) => void;
+  onClean?: () => void;
+  onReconcilerStarted?: () => void;
+}
+
 export function defaultStateDir(): string {
   const base = Deno.env.get("XDG_STATE_HOME") || `${Deno.env.get("HOME") ?? "."}/.local/state`;
   return `${base.replace(/\/+$/, "")}/geode`;
 }
 
-function loadSettings(path: string): PluginSettings {
+export function loadSettings(path: string): PluginSettings {
   let raw: string;
   try {
     raw = Deno.readTextFileSync(path);
@@ -88,7 +96,11 @@ export class HeadlessHost implements SyncSessionHost, VaultLockHost {
   private readonly settingsPath: string;
   private readonly keyCachePath: string;
 
-  constructor(twinDir: string, stateDir: string = defaultStateDir()) {
+  constructor(
+    twinDir: string,
+    stateDir: string = defaultStateDir(),
+    private readonly events?: HeadlessHostEvents,
+  ) {
     const dir = stateDir.replace(/\/+$/, "") || "/";
     this.stateDir = dir;
     Deno.mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -137,6 +149,7 @@ export class HeadlessHost implements SyncSessionHost, VaultLockHost {
     if (decision === "passphrase-changed") {
       this.rekeyInProgress = false;
       enterRekeyLockedState(this);
+      this.events?.onStop?.("rekey-elsewhere");
       return;
     }
     if (decision === "rekey-in-progress") {
@@ -154,16 +167,27 @@ export class HeadlessHost implements SyncSessionHost, VaultLockHost {
 
   onBlocked(serverVersion: string, clientVersion: string, reason: string): void {
     log.error("sync blocked", { serverVersion, clientVersion, reason });
+    this.events?.onStop?.("blocked");
   }
 
   onMassDeleteHold(hold: MassDeleteHold): void {
     log.warn("mass delete held", { files: hold.files.length, totalTracked: hold.totalTracked });
+    this.events?.onStop?.("mass-delete-hold");
   }
 
   onServerVersion(_serverVersion: string): void {}
 
   onSyncCycleClean(): void {
     this.lastBackupAt = this.state?.recordBackup(Date.now()) ?? this.lastBackupAt;
+    this.events?.onClean?.();
+  }
+
+  onReconcilerStarted(): void {
+    this.events?.onReconcilerStarted?.();
+  }
+
+  isRekeyInProgress(): boolean {
+    return this.rekeyInProgress;
   }
 
   saveSettings(): Promise<void> {

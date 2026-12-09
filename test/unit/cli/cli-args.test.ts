@@ -1,0 +1,178 @@
+// #130: unit tests for CLI argument parsing and exit-64 validation.
+
+import { assertEquals } from "@std/assert";
+import { defaultStateDir } from "../../../cli/host.ts";
+import { parseCliArgs } from "../../../cli/main.ts";
+
+function makeEnv(vars: Record<string, string | undefined> = {}) {
+  return {
+    get: (key: string) => vars[key],
+  };
+}
+
+Deno.test("cli-args - dispatches join with --flag=value and env precedence", () => {
+  const res = parseCliArgs(
+    [
+      "join",
+      "--server=https://sync.example.com",
+      "--vault",
+      "v-123",
+      "--device=twin-box",
+      "--admin-token-file",
+      "/tmp/tok",
+      "--passphrase-file=/tmp/pass",
+      "--state-dir=/tmp/cli-state",
+      "--twin",
+      "/tmp/cli-twin",
+      "--verbose",
+    ],
+    makeEnv({
+      GEODE_STATE_DIR: "/tmp/env-state",
+      GEODE_TWIN_DIR: "/tmp/env-twin",
+    }),
+  );
+  assertEquals(res, {
+    ok: true,
+    help: false,
+    command: {
+      kind: "join",
+      serverUrl: "https://sync.example.com",
+      vaultId: "v-123",
+      deviceName: "twin-box",
+      adminTokenFile: "/tmp/tok",
+      passphraseFile: "/tmp/pass",
+      stateDir: "/tmp/cli-state",
+      twinDir: "/tmp/cli-twin",
+      verbose: true,
+    },
+  });
+});
+
+Deno.test("cli-args - stateDir and twinDir fall back to GEODE env then defaults", () => {
+  const fromEnv = parseCliArgs(
+    ["status"],
+    makeEnv({ GEODE_STATE_DIR: "/tmp/env-state", GEODE_TWIN_DIR: "/tmp/env-twin" }),
+  );
+  assertEquals(fromEnv.ok, true);
+  if (fromEnv.ok && !fromEnv.help) {
+    assertEquals(fromEnv.command.stateDir, "/tmp/env-state");
+    assertEquals(fromEnv.command.twinDir, "/tmp/env-twin");
+  }
+
+  const fromEmptyEnv = parseCliArgs(
+    ["status"],
+    makeEnv({ GEODE_STATE_DIR: "", GEODE_TWIN_DIR: "" }),
+  );
+  assertEquals(fromEmptyEnv.ok, true);
+  if (fromEmptyEnv.ok && !fromEmptyEnv.help) {
+    assertEquals(fromEmptyEnv.command.stateDir, defaultStateDir());
+    assertEquals(fromEmptyEnv.command.twinDir, ".");
+  }
+
+  const fromDefault = parseCliArgs(["status"], makeEnv({}));
+  assertEquals(fromDefault.ok, true);
+  if (fromDefault.ok && !fromDefault.help) {
+    assertEquals(fromDefault.command.stateDir, defaultStateDir());
+    assertEquals(fromDefault.command.twinDir, ".");
+  }
+});
+
+Deno.test("cli-args - rejects --passphrase and --admin-token on argv with 64", () => {
+  for (
+    const argv of [
+      ["sync", "--passphrase", "secret"],
+      ["sync", "--passphrase=secret"],
+      ["join", "--server", "https://x", "--vault", "v", "--admin-token", "tok"],
+      ["join", "--server", "https://x", "--vault", "v", "--admin-token=tok"],
+    ]
+  ) {
+    const res = parseCliArgs(argv, makeEnv());
+    assertEquals(res.ok, false);
+    if (!res.ok) assertEquals(res.exitCode, 64);
+  }
+});
+
+Deno.test("cli-args - rejects unknown flags, bad commands, and extra positionals with 64", () => {
+  for (
+    const argv of [
+      [],
+      ["unknown-cmd"],
+      ["status", "--watch"],
+      ["status", "--bogus=1"],
+      ["leave", "--server", "https://x"],
+      ["unlock", "extra"],
+      ["holds", "bogus"],
+      ["holds", "resolve", "extra"],
+      ["join", "--server", "https://x"],
+      ["join", "--vault", "v"],
+      ["sync", "--timeout", "0"],
+      ["sync", "--timeout", "abc"],
+      ["status", "--state-dir"],
+    ]
+  ) {
+    const res = parseCliArgs(argv, makeEnv());
+    assertEquals(res.ok, false, `expected failure for ${JSON.stringify(argv)}`);
+    if (!res.ok) assertEquals(res.exitCode, 64);
+  }
+});
+
+Deno.test("cli-args - validates holds resolve modes and repeatable --delete", () => {
+  const missingMode = parseCliArgs(["holds", "resolve"], makeEnv());
+  assertEquals(missingMode.ok, false);
+  if (!missingMode.ok) assertEquals(missingMode.exitCode, 64);
+
+  const conflict = parseCliArgs(["holds", "resolve", "--restore-all", "--delete-all"], makeEnv());
+  assertEquals(conflict.ok, false);
+  if (!conflict.ok) assertEquals(conflict.exitCode, 64);
+
+  const conflictDel = parseCliArgs(
+    ["holds", "resolve", "--restore-all", "--delete", "a.md"],
+    makeEnv(),
+  );
+  assertEquals(conflictDel.ok, false);
+  if (!conflictDel.ok) assertEquals(conflictDel.exitCode, 64);
+
+  const delMulti = parseCliArgs(
+    ["holds", "resolve", "--delete", "a.md", "--delete=b/c.md", "--passphrase-file", "/tmp/p"],
+    makeEnv(),
+  );
+  assertEquals(delMulti, {
+    ok: true,
+    help: false,
+    command: {
+      kind: "holds-resolve",
+      stateDir: defaultStateDir(),
+      twinDir: ".",
+      verbose: false,
+      passphraseFile: "/tmp/p",
+      mode: { kind: "delete", paths: ["a.md", "b/c.md"] },
+    },
+  });
+
+  const restore = parseCliArgs(["holds", "resolve", "--restore-all"], makeEnv());
+  assertEquals(restore.ok, true);
+  if (restore.ok && !restore.help) {
+    assertEquals(restore.command.kind, "holds-resolve");
+    if (restore.command.kind === "holds-resolve") {
+      assertEquals(restore.command.mode, { kind: "restore-all" });
+    }
+  }
+});
+
+Deno.test("cli-args - sync defaults and --help handling", () => {
+  const sync = parseCliArgs(["sync", "--watch"], makeEnv());
+  assertEquals(sync.ok, true);
+  if (sync.ok && !sync.help) {
+    assertEquals(sync.command.kind, "sync");
+    if (sync.command.kind === "sync") {
+      assertEquals(sync.command.watch, true);
+      assertEquals(sync.command.timeoutSec, 120);
+    }
+  }
+
+  const help = parseCliArgs(["--help"], makeEnv());
+  assertEquals(help, { ok: true, help: true });
+
+  const subHelp = parseCliArgs(["sync", "-h"], makeEnv());
+  assertEquals(subHelp, { ok: true, help: true });
+});

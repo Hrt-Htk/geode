@@ -4,6 +4,7 @@ export interface WatcherOptions {
   twinDir: string;
   scan: () => Promise<void> | void;
   windowMs?: number;
+  onError?: (error: unknown) => void;
 }
 
 export interface Watcher {
@@ -52,8 +53,16 @@ export function createWatcher(opts: WatcherOptions): Watcher {
       for await (const _event of fsWatcher) {
         schedule();
       }
+      if (!stopped) {
+        const err = new Error("watcher stream ended");
+        log.error("watcher failed", { error: formatError(err) });
+        opts.onError?.(err);
+      }
     } catch (error) {
-      if (!stopped) log.error("watcher failed", { error: formatError(error) });
+      if (!stopped) {
+        log.error("watcher failed", { error: formatError(error) });
+        opts.onError?.(error);
+      }
     }
   })();
 

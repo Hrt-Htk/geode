@@ -804,7 +804,7 @@ retention floor (#677, `../ops/trash-soft-delete.md` §5).
 | Path | Responsibility |
 | --- | --- |
 | `main.ts` | Plugin class: settings, commands, status bar, delegations to `vault-lock.ts` / `session.ts` |
-| `session.ts` | unlocked-session wiring: state, transport, sync manager, event handler, status reporting |
+| `session.ts` | unlocked-session wiring: state, transport, sync manager, event handler, status reporting, and `SyncSessionHost` hooks (`onReconcilerStarted`, `onSyncCycleClean`, stop signals) |
 | `plumbing/settings-types.ts` | `PluginSettings`, defaults, new-vault params, `isSyncable`, category mapping |
 | `plumbing/state.ts`, `state-persistence.ts` | in-memory rows + cursor, JSON persistence, throttle |
 | `plumbing/vault-lock.ts`, `key-cache.ts` | unlock/lock/leave, key cache |
