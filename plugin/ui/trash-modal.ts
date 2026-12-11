@@ -1,6 +1,12 @@
 import { App, ButtonComponent, Modal, Notice, SearchComponent, Setting } from "obsidian";
 import { formatUserError, isAdminAuthFailure } from "../plumbing/errors.ts";
-import type { TrashApi, TrashChainEntry, TrashEntry } from "../plumbing/trash-client.ts";
+import {
+  PurgeAborted,
+  purgeTrashEntries,
+  type TrashApi,
+  type TrashChainEntry,
+  type TrashEntry,
+} from "../plumbing/trash-client.ts";
 import { ConfirmModal } from "./confirm-modal.ts";
 import {
   confirmPurgeExpired,
@@ -19,7 +25,6 @@ import {
   purgedExpiredNotice,
   purgedOneNotice,
   purgedSelectedNotice,
-  purgeNeedsAdmin,
   restoredNotice,
   restoredOneNotice,
   retentionLabel,
@@ -314,47 +319,53 @@ export class TrashModal extends Modal {
     const label = trashEntryLabel(entry);
     new ConfirmModal(this.app, {
       ...confirmPurgeFile(label),
-      onConfirm: async () => {
-        let chain: TrashChainEntry[];
-        try {
-          chain = await this.deps.eraseChainFor(entry);
-        } catch {
-          new Notice(PURGE_HISTORY_FAILED, 10000);
-          return;
-        }
-        this.purgeWithAdmin([entry], async (adminToken) => {
-          try {
-            await this.deps.trash.purge(entry.path_hash, chain, adminToken);
-            this.selected.delete(entry.path ?? entry.path_hash);
-            new Notice(purgedOneNotice(label));
-            void this.load();
-          } catch (err) {
-            // #677: a rotated admin token answers 401: drop it so the next attempt asks again.
-            if (isAdminAuthFailure(err)) this.deps.adminHost.setAdminToken(null);
-            new Notice(`Failed to purge. ${formatUserError(err)}`, 10000);
-          }
+      // `void`: the confirm closes before the admin-token dialog opens.
+      onConfirm: () => {
+        void this.runPurge([entry], () => purgedOneNotice(label), () => {
+          this.selected.delete(entry.path ?? entry.path_hash);
         });
       },
     }).open();
   }
 
-  /** #677: run `purge` with the admin token when a target row is inside the server's
-   * retention floor (a device token is refused there), else with the device token. A
-   * prompt dismissed without a token purges nothing and says so. */
-  private purgeWithAdmin(
+  private async runPurge(
     target: TrashEntry[],
-    purge: (adminToken?: string) => Promise<void>,
-  ): void {
-    if (!purgeNeedsAdmin(target, this.deps.trash.serverFloor())) {
-      void purge();
-      return;
+    notice: (count: number) => string,
+    onPurged: () => void,
+  ): Promise<void> {
+    try {
+      await purgeTrashEntries({
+        entries: target,
+        serverFloor: this.deps.trash.serverFloor(),
+        eraseChain: this.deps.eraseChainFor,
+        getAdminToken: () => this.askAdminToken(),
+        purge: (entry, chain, adminToken) =>
+          this.deps.trash.purge(entry.path_hash, chain, adminToken),
+      });
+      new Notice(notice(target.length));
+      onPurged();
+      void this.load();
+    } catch (err) {
+      if (err instanceof PurgeAborted) {
+        new Notice(
+          err.reason === "history" ? PURGE_HISTORY_FAILED : IN_FLOOR_PURGE_CANCELLED,
+          10000,
+        );
+        return;
+      }
+      // #677: a rotated admin token answers 401: drop it so the next attempt asks again.
+      if (isAdminAuthFailure(err)) this.deps.adminHost.setAdminToken(null);
+      new Notice(`Failed to purge. ${formatUserError(err)}`, 10000);
     }
-    withAdminToken(this.deps.adminHost, {
-      title: IN_FLOOR_PURGE_TITLE,
-      message: IN_FLOOR_PURGE_ASK,
-      onCancel: () => new Notice(IN_FLOOR_PURGE_CANCELLED, 10000),
-    }, (adminToken) => {
-      void purge(adminToken);
+  }
+
+  private askAdminToken(): Promise<string | null> {
+    return new Promise((resolve) => {
+      withAdminToken(this.deps.adminHost, {
+        title: IN_FLOOR_PURGE_TITLE,
+        message: IN_FLOOR_PURGE_ASK,
+        onCancel: () => resolve(null),
+      }, resolve);
     });
   }
 
@@ -398,28 +409,9 @@ export class TrashModal extends Modal {
     const target = this.entries.filter((e) => this.selected.has(e.path ?? e.path_hash));
     new ConfirmModal(this.app, {
       ...confirmPurgeSelected(target.length),
-      onConfirm: async () => {
-        let chains: TrashChainEntry[][];
-        try {
-          // Every chain before any erase: one unreadable history must not leave the
-          // rest half-purged.
-          chains = await Promise.all(target.map((entry) => this.deps.eraseChainFor(entry)));
-        } catch {
-          new Notice(PURGE_HISTORY_FAILED, 10000);
-          return;
-        }
-        this.purgeWithAdmin(target, async (adminToken) => {
-          try {
-            for (let i = 0; i < target.length; i++) {
-              await this.deps.trash.purge(target[i].path_hash, chains[i], adminToken);
-            }
-            new Notice(purgedSelectedNotice(target.length));
-            this.selected.clear();
-            void this.load();
-          } catch (err) {
-            if (isAdminAuthFailure(err)) this.deps.adminHost.setAdminToken(null);
-            new Notice(`Failed to purge. ${formatUserError(err)}`, 10000);
-          }
+      onConfirm: () => {
+        void this.runPurge(target, purgedSelectedNotice, () => {
+          this.selected.clear();
         });
       },
     }).open();

@@ -1,12 +1,82 @@
 // #145: shared headless CLI runtime helpers (types, daemon.lock host wrapper, unlock, pre-start guards).
 
+import { checkVerifier, deriveKeys, type VaultKeys } from "../core/crypto.ts";
+import { b64decode } from "../core/protocol.ts";
 import { formatError } from "../plugin/plumbing/log.ts";
+import { isCacheValid, loadKeyCache, resolveCachedKeys } from "../plugin/plumbing/key-cache.ts";
 import { isConfigured, type PluginSettings } from "../plugin/plumbing/settings-types.ts";
+import { HttpClient } from "../plugin/sync/http-client.ts";
 import { unlockVault } from "../plugin/plumbing/vault-lock.ts";
-import { HeadlessHost, type HeadlessHostEvents } from "./host.ts";
+import {
+  HeadlessHost,
+  type HeadlessHostEvents,
+  loadSettings,
+  readOptionalTextSync,
+  readSecretFile,
+} from "./host.ts";
 import type { InspectIo } from "./inspect.ts";
 
 export type BaseCmd = { stateDir: string; twinDir: string; verbose: boolean };
+
+const normDir = (dir: string) => dir.replace(/\/+$/, "") || "/";
+
+export type ReadContext = {
+  settings: PluginSettings;
+  keys: VaultKeys;
+  client: HttpClient;
+};
+
+export function loadConfiguredSettings(cmd: BaseCmd, io: CliIo): PluginSettings | number {
+  const settings = loadSettings(`${normDir(cmd.stateDir)}/settings.json`);
+  if (!isConfigured(settings)) {
+    io.stderr("vault is not configured; run geode join first\n");
+    return 78;
+  }
+  return settings;
+}
+
+export async function resolveReadContext(
+  cmd: BaseCmd & { passphraseFile?: string },
+  io: CliIo,
+): Promise<ReadContext | number> {
+  const settings = loadConfiguredSettings(cmd, io);
+  if (typeof settings === "number") return settings;
+  const dir = normDir(cmd.stateDir);
+  const cached = loadKeyCache(() => readOptionalTextSync(`${dir}/key-cache.json`));
+  let keys = isCacheValid(cached, settings.unlockTimeoutHours) ? resolveCachedKeys(cached) : null;
+  if (keys && !(await checkVerifier(keys, b64decode(settings.verifier)))) keys = null;
+  if (!keys && cmd.passphraseFile) {
+    const passphrase = await readSecretFile(cmd.passphraseFile);
+    const derived = await deriveKeys(passphrase, b64decode(settings.salt), {
+      opsLimit: settings.argon2Params.ops,
+      memLimit: settings.argon2Params.mem,
+    });
+    if (await checkVerifier(derived, b64decode(settings.verifier))) keys = derived;
+  }
+  if (!keys) {
+    io.stderr("vault is locked; pass --passphrase-file or run geode unlock first\n");
+    return 78;
+  }
+  return {
+    settings,
+    keys,
+    client: new HttpClient(settings.serverUrl, settings.vaultId, settings.deviceToken),
+  };
+}
+
+export async function readAdminToken(
+  adminTokenFile: string | undefined,
+  io: CliIo,
+): Promise<string | null> {
+  if (adminTokenFile) return await readSecretFile(adminTokenFile);
+  const fromEnv = io.env.get("GEODE_ADMIN_TOKEN");
+  if (fromEnv) return fromEnv;
+  try {
+    return io.promptSecret("Admin token: ");
+  } catch {
+    return null;
+  }
+}
 
 export interface CliIo extends InspectIo {
   promptSecret: (label: string) => string | null;

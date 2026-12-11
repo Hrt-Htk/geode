@@ -1,5 +1,6 @@
 import { httpBase, request } from "./provisioning-client.ts";
 import { HttpClient } from "../sync/http-client.ts";
+import { purgeNeedsAdmin } from "../ui/trash-format.ts";
 import { b64decode } from "../../core/protocol.ts";
 import { decryptMetadata, decryptPath, VaultKeys } from "../../core/crypto.ts";
 import { reassemble } from "../../core/reassemble.ts";
@@ -100,6 +101,54 @@ export async function purgeExpiredTrash(
   return (await request(url, "POST", deviceToken, {
     retention_days: retentionDays,
   })) as { purged: number };
+}
+
+export async function purgeAllTrash(
+  serverUrl: string,
+  vaultId: string,
+  adminToken: string,
+): Promise<{ purged: number }> {
+  const url = `${httpBase(serverUrl)}/vaults/${vaultId}/trash/purge-all`;
+  return (await request(url, "POST", adminToken)) as { purged: number };
+}
+
+/** #148: why the shared purge stopped before erasing: the history walk failed,
+ * or the in-floor admin token gate refused. */
+export class PurgeAborted extends Error {
+  constructor(readonly reason: "history" | "admin-token") {
+    super(`purge aborted: ${reason}`);
+  }
+}
+
+/** #148: every erase chain first, the admin token only for a row inside the
+ * server's retention floor, then the purges in order. TrashModal and the CLI
+ * share this; a throw leaves at most the purges that already ran. */
+export async function purgeTrashEntries(opts: {
+  entries: TrashEntry[];
+  serverFloor: number | null;
+  eraseChain: (entry: TrashEntry) => Promise<TrashChainEntry[]>;
+  getAdminToken: () => Promise<string | null>;
+  purge: (
+    entry: TrashEntry,
+    chain: TrashChainEntry[],
+    adminToken?: string,
+  ) => Promise<unknown>;
+}): Promise<void> {
+  let chains: TrashChainEntry[][];
+  try {
+    chains = await Promise.all(opts.entries.map(opts.eraseChain));
+  } catch {
+    throw new PurgeAborted("history");
+  }
+  let adminToken: string | undefined;
+  if (purgeNeedsAdmin(opts.entries, opts.serverFloor)) {
+    const token = await opts.getAdminToken();
+    if (!token) throw new PurgeAborted("admin-token");
+    adminToken = token;
+  }
+  for (let i = 0; i < opts.entries.length; i++) {
+    await opts.purge(opts.entries[i], chains[i], adminToken);
+  }
 }
 
 export interface TrashSettingsLike {

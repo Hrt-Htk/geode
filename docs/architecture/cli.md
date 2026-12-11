@@ -106,7 +106,7 @@ It applies no scope filter: the reconciler already filters paths via `isSyncable
   and awaiting the watch loop and any in-flight scan; once stopped, the scan completion path never
   starts `pendingRerun`.
 
-## CLI commands (`cli/main.ts`, `cli/commands.ts`, `cli/runtime.ts`, `cli/sync-commands.ts`, `cli/control-commands.ts`, `cli/inspect.ts`, `cli/history-commands.ts`)
+## CLI commands (`cli/main.ts`, `cli/commands.ts`, `cli/runtime.ts`, `cli/sync-commands.ts`, `cli/control-commands.ts`, `cli/inspect.ts`, `cli/history-commands.ts`, `cli/trash-commands.ts`, `cli/trash-parse.ts`)
 
 Run via `deno task geode <command> [options]`. Global flags: `--state-dir <dir>` (precedence:
 `--state-dir` > `GEODE_STATE_DIR` > `defaultStateDir()`), `--twin <dir>` (precedence: `--twin` >
@@ -134,21 +134,28 @@ Secrets never go on argv: `--passphrase` and `--admin-token` fail with exit `64`
 | `history` | Lock-free walk of the whole version chain across renames (`HistoryWalk`, `plugin/sync/history-fetch.ts`); decrypts each row's metadata for size and the historical path, best-effort `deviceNameMap`; prints headerless TSV `seq<TAB>iso_utc<TAB>device<TAB>bytes<TAB>kind<TAB>path`, newest first, `kind` in `save \| deleted \| restored`; tabs/newlines in device/path become spaces | `0` ok, `64` bad args/path, `78` unconfigured/locked, `1` no history / network error |
 | `show` | Lock-free: resolves `seq` in the file's full walk, rejects tombstones, writes the exact reconstructed bytes (`reconstructVersion`) through `CliIo.stdoutBytes` (binary-safe, markdown and binaries alike). No built-in diff: compare with `diff -u <(geode show p <old>) <(geode show p <head>)` | `0` ok, `64` bad args/path/seq, `78` unconfigured/locked, `1` not found / tombstone / error |
 | `restore` | Takes `daemon.lock` (`withHost` + `prepareSyncHost`), waits for `onReconcilerStarted` (bounded 120 s), then `SyncManager.restoreVersion(record, path)` (`plugin/sync/sync-manager.ts`): follows renames to the current name, commits the current disk content first, writes the restored bytes, and confirms the state row's hash after the commit ack. Prints `Restored seq <seq> of <path>` or `Unchanged: seq <seq> of <path> is already the current content`; `RestoreBusy`/`RestorePaused`/`RestoreUnsynced` map to clear text (`restoreFailureText`) | `0` ok/unchanged, `64` bad args/path/seq, `78` unconfigured/locked/hold/paused/rekey-elsewhere/blocked, `1` daemon running / rekey-in-progress / not found / tombstone / `RestoreBusy`/`RestoreUnsynced` / session-start timeout |
+| `trash` | Lock-free list of the server trash (`plugin/plumbing/trash-client.ts`): headerless TSV `path<TAB>deleted_iso_utc<TAB>device<TAB>bytes<TAB>retention`, newest first, empty stdout on an empty trash; `path` falls back to the `path_hash` when the row does not decrypt, `bytes` is `-` without metadata, `retention` is the effective `max(client, server floor)` label | `0` ok, `64` bad args, `78` unconfigured/locked, `1` error |
+| `trash restore` | `(<path>... \| --all)`: every path resolved against the trash list before the first restore (one unknown path restores nothing, exit `1`); `--all` is keyless (`restore-all`) and appends `, skipped <M>` when the server skipped moved-on names | `0` ok, `64` bad args, `78` unconfigured/locked, `1` not in trash / error |
+| `trash purge` | `(<path>... \| --expired \| --all) [--admin-token-file <f>]`, exactly one mode: paths pre-fetch every erase chain before the first purge and need keys; `--expired`/`--all` are keyless. A row inside the server's retention floor, and `--all`, need the admin token (`--admin-token-file` > `GEODE_ADMIN_TOKEN` > TTY prompt); without one exit `78` and purge nothing | `0` ok, `64` bad args/mode, `78` unconfigured/locked/admin token needed, `1` not in trash / history walk failed / error |
+| `trash retention` | `[<days>]`: without days, lock-free print of `retention_days`, `server_floor_days` and `effective_days` (`unavailable` when the server does not answer); with `<days>` (whole, >= 1) sets the local setting under `daemon.lock` | `0` ok, `64` bad args/days, `78` unconfigured, `1` daemon.lock held / error |
 
 - **Exit codes:** `0` success/signal, `1` transient/runtime error (network, timeout, dropped commit,
   re-key in progress, reconcile/watcher failure, or `daemon.lock` held), `64` invalid usage (`EX_USAGE`), `78` operator
   action needed (`EX_CONFIG`: unconfigured, locked without secret, mass-delete hold, remote re-key,
   blocked version, `resyncStop`, or `pauseAt > 0`).
 - **Daemon-lock policy:** all state-mutating commands (`join`, `unlock`, `leave`, `sync`, `pause`,
-  `resume`, `resync`, `holds resolve`, `restore`) acquire `daemon.lock` via `withHost`
-  (`cli/runtime.ts`); if
+  `resume`, `resync`, `holds resolve`, `restore`, `trash retention <days>`) acquire `daemon.lock`
+  via `withHost` (`cli/runtime.ts`); if
   `geode sync --watch` holds the lock, they fail with exit `1` (`stop geode sync --watch first`).
   Stopping `sync --watch` before `pause` prevents `systemd` restart loops via
   `RestartPreventExitStatus=78`.
-- **History reads are lock-free:** `history` and `show` run while `geode sync --watch` is up (and
-  while paused/held): `settings.json` plus keys from a read-only `key-cache.json` or derived from
-  `--passphrase-file` with a verifier check, then plain `HttpClient` GETs. A wrong passphrase or a
-  stale verifier (re-keyed elsewhere) exits `78`.
+- **History reads are lock-free:** `history`, `show`, and every `trash` read or write except
+  `trash retention <days>` run while `geode sync --watch` is up (and while paused/held):
+  `settings.json` plus keys from a read-only `key-cache.json` or derived from
+  `--passphrase-file` with a verifier check, then plain `HttpClient` calls. A wrong passphrase or a
+  stale verifier (re-keyed elsewhere) exits `78`. A trashed file is its name's head generation, so
+  `history <path>` and `show <path> <seq>` read a trashed path like any other: that is how
+  `geode trash` previews content (there is no `trash show`).
 - **`seq` identity:** `history`/`show`/`restore` name a version by its vault-wide monotonic `seq`
   (the same counter the sync cursor uses), stable across renames; the per-path `version` number
   repeats across renames and is never exposed.
@@ -210,5 +217,5 @@ client version, or missing configuration). Transient failures and `watcher faile
 
 Tests: `test/unit/cli/disk-vault.test.ts`, `test/unit/cli/headless-host.test.ts`,
 `test/unit/cli/watcher-doorbell.test.ts`, `test/unit/cli/cli-args.test.ts`,
-`test/unit/cli/cli-commands.test.ts`, `test/unit/cli/cli-history.test.ts`, and
-`test/e2e/scenarios/twin-*.twin.spec.ts`.
+`test/unit/cli/cli-commands.test.ts`, `test/unit/cli/cli-history.test.ts`,
+`test/unit/cli/cli-trash.test.ts`, and `test/e2e/scenarios/twin-*.twin.spec.ts`.

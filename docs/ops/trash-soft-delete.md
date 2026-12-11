@@ -180,6 +180,10 @@ cannot promise a longer one. A purge of any row inside that window asks for the 
 (#677, the same prompt as Devices, Revoke). Dismissed without one, it purges nothing and says so in a
 notice.
 
+`TrashModal` and `geode trash purge` both call `purgeTrashEntries` in
+`plugin/plumbing/trash-client.ts`: every erase chain first, the admin token only inside the floor,
+then the purges in order. `purgeAllTrash`, next to it, is CLI-only (`geode trash purge --all`).
+
 ## Decisions
 
 ### Auth model

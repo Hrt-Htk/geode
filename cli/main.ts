@@ -3,10 +3,10 @@
 import { parseArgs } from "@std/cli/parse-args";
 import { promptSecret } from "@std/cli/prompt-secret";
 import { setDebugEnabled } from "../core/log.ts";
-import { normalizePath } from "../core/normalize.ts";
 import { subscribeLog } from "../plugin/plumbing/log.ts";
 import { type CliCommand, type CliIo, type HoldsResolveMode, runCliCommand } from "./commands.ts";
 import { defaultStateDir } from "./host.ts";
+import { parseTrashCommand, type TrashKind, validateVaultPath } from "./trash-parse.ts";
 
 const EXIT_USAGE = 64;
 const DEFAULT_SYNC_TIMEOUT_SEC = 120;
@@ -29,6 +29,10 @@ Commands:
   history         List a file's versions across renames as TSV
   show            Print a past version's exact bytes to stdout
   restore         Restore a past version as a new head version
+  trash           List trashed files as TSV (lock-free)
+  trash restore   Restore trashed files (<path>... or --all)
+  trash purge     Purge trashed files (<path>..., --expired or --all)
+  trash retention Print retention, or set days (takes daemon.lock to set)
 
 Global options:
   --state-dir <dir>  Override state dir (or GEODE_STATE_DIR)
@@ -49,7 +53,7 @@ const STRING_FLAGS = [
   "timeout",
   "delete",
 ];
-const BOOL_FLAGS = ["verbose", "watch", "restore-all", "delete-all", "help"];
+const BOOL_FLAGS = ["verbose", "watch", "restore-all", "delete-all", "all", "expired", "help"];
 
 const ALLOWED_FLAGS: Record<CliCommand["kind"], Set<string>> = {
   join: new Set([
@@ -80,6 +84,16 @@ const ALLOWED_FLAGS: Record<CliCommand["kind"], Set<string>> = {
   history: new Set([...GLOBAL_FLAGS, "passphrase-file"]),
   show: new Set([...GLOBAL_FLAGS, "passphrase-file"]),
   restore: new Set([...GLOBAL_FLAGS, "passphrase-file"]),
+  trash: new Set([...GLOBAL_FLAGS, "passphrase-file"]),
+  "trash-restore": new Set([...GLOBAL_FLAGS, "passphrase-file", "all"]),
+  "trash-purge": new Set([
+    ...GLOBAL_FLAGS,
+    "passphrase-file",
+    "admin-token-file",
+    "all",
+    "expired",
+  ]),
+  "trash-retention": new Set(GLOBAL_FLAGS),
 };
 
 /** Positional arguments per command: the rest of the argv before the flags. */
@@ -88,6 +102,14 @@ const POSITIONALS: Partial<Record<CliCommand["kind"], string[]>> = {
   show: ["<path>", "<seq>"],
   restore: ["<path>", "<seq>"],
 };
+
+/** Commands whose positionals are variadic or optional: the parser checks them. */
+const VARIADIC_POSITIONALS = new Set<CliCommand["kind"]>([
+  "trash",
+  "trash-restore",
+  "trash-purge",
+  "trash-retention",
+]);
 
 function checkPositionals(kind: CliCommand["kind"], rest: string[]): string | null {
   const expected = POSITIONALS[kind];
@@ -133,6 +155,13 @@ function resolveCommandKind(pos: string[]): { kind: CliCommand["kind"]; rest: st
     return { kind: "holds-resolve", rest: pos.slice(2) };
   }
   if (pos[0] === "holds") return { kind: "holds", rest: pos.slice(1) };
+  if (pos[0] === "trash") {
+    const sub = pos[1];
+    if (sub === "restore" || sub === "purge" || sub === "retention") {
+      return { kind: `trash-${sub}`, rest: pos.slice(2) };
+    }
+    return { kind: "trash", rest: pos.slice(1) };
+  }
   const kind = pos[0] as CliCommand["kind"];
   if (SINGLE_WORD_COMMANDS.has(kind)) return { kind, rest: pos.slice(1) };
   return null;
@@ -179,11 +208,8 @@ function parseHistoryCommand(
   base: { stateDir: string; twinDir: string; verbose: boolean },
 ): ParsedCliArgs {
   const raw = rest[0];
-  const path = normalizePath(raw);
-  const hasControlChar = [...path].some((c) => c.charCodeAt(0) < 0x20);
-  if (path === "" || path.split("/").includes("..") || hasControlChar) {
-    return usageError(`invalid path: ${raw}`);
-  }
+  const path = validateVaultPath(raw);
+  if (path === null) return usageError(`invalid path: ${raw}`);
   const passphraseFile = parsed["passphrase-file"] as string | undefined;
   if (kind === "history") {
     return { ok: true, help: false, command: { kind, ...base, path, passphraseFile } };
@@ -297,8 +323,10 @@ export function parseCliArgs(
 
   const resolved = resolveCommandKind(pos);
   if (!resolved) return usageError(`unknown command: ${pos[0]}`);
-  const positionalError = checkPositionals(resolved.kind, resolved.rest);
-  if (positionalError) return usageError(positionalError);
+  if (!VARIADIC_POSITIONALS.has(resolved.kind)) {
+    const positionalError = checkPositionals(resolved.kind, resolved.rest);
+    if (positionalError) return usageError(positionalError);
+  }
 
   const flagError = checkAllowedAndValues(resolved.kind, parsed);
   if (flagError) return usageError(flagError);
@@ -307,11 +335,14 @@ export function parseCliArgs(
     env.get("GEODE_STATE_DIR") ||
     defaultStateDir();
   const twinDir = (parsed.twin as string | undefined) || env.get("GEODE_TWIN_DIR") || ".";
-  return buildCommand(resolved.kind, resolved.rest, parsed, {
-    stateDir,
-    twinDir,
-    verbose: parsed.verbose === true,
-  });
+  const base = { stateDir, twinDir, verbose: parsed.verbose === true };
+  if (VARIADIC_POSITIONALS.has(resolved.kind)) {
+    const trashCmd = parseTrashCommand(resolved.kind as TrashKind, resolved.rest, parsed, base);
+    return typeof trashCmd === "string"
+      ? usageError(trashCmd)
+      : { ok: true, help: false, command: trashCmd };
+  }
+  return buildCommand(resolved.kind, resolved.rest, parsed, base);
 }
 
 function makeStdIo(): CliIo {
