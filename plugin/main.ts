@@ -71,13 +71,12 @@ import {
 } from "./plumbing/vault-lock.ts";
 import type { HelloRekeyDecision } from "./sync/rekey-signal.ts";
 import {
-  pauseSessionSync,
   readActivityFile,
-  resumeSessionSync,
   type SessionStartOptions,
   writeActivityFile,
   writePluginDataFile,
 } from "./session.ts";
+import { pauseSync, resumeSync } from "./plumbing/sync-control.ts";
 import { readRekeyCursor } from "./plumbing/rekey-cursor-store.ts";
 import type { RekeyCursor } from "./sync/rekey-run.ts";
 import type { MassDeleteHold } from "./sync/mass-delete-hold.ts";
@@ -289,19 +288,13 @@ export default class GeodePlugin extends Plugin {
     return this.pluginSettings.pauseAt;
   }
   async pauseSync(): Promise<void> {
-    if (this.isPaused() || !this.isUnlocked) return;
-    this.pluginSettings.pauseAt = Date.now();
-    await this.saveSettings();
-    pauseSessionSync(this);
-    this.statusBar?.setPausedAt(this.pluginSettings.pauseAt);
+    if (!this.isUnlocked) return;
+    await pauseSync(this);
   }
   async resumeSync(): Promise<void> {
     if (!this.isPaused()) return;
-    this.pluginSettings.pauseAt = 0;
-    await this.saveSettings();
     if (rejoinAction(this.pluginSettings) === "rejoin") return this.finishIncompleteRejoin();
-    resumeSessionSync(this);
-    this.statusBar?.setPausedAt(0);
+    await resumeSync(this);
   }
 
   /** #54: one run at a time. The settings button is disabled meanwhile, but the palette

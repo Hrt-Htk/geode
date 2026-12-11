@@ -176,3 +176,54 @@ Deno.test("cli-args - sync defaults and --help handling", () => {
   const subHelp = parseCliArgs(["sync", "-h"], makeEnv());
   assertEquals(subHelp, { ok: true, help: true });
 });
+
+Deno.test("cli-args - parses pause, resume, resync and rejects retry or invalid flags with 64", () => {
+  const pause = parseCliArgs(["pause"], makeEnv());
+  assertEquals(pause, {
+    ok: true,
+    help: false,
+    command: { kind: "pause", stateDir: defaultStateDir(), twinDir: ".", verbose: false },
+  });
+
+  const resume = parseCliArgs(["resume", "--passphrase-file", "/tmp/p"], makeEnv());
+  assertEquals(resume, {
+    ok: true,
+    help: false,
+    command: {
+      kind: "resume",
+      stateDir: defaultStateDir(),
+      twinDir: ".",
+      verbose: false,
+      passphraseFile: "/tmp/p",
+    },
+  });
+
+  const resync = parseCliArgs(["resync", "--passphrase-file=/tmp/p"], makeEnv());
+  assertEquals(resync, {
+    ok: true,
+    help: false,
+    command: {
+      kind: "resync",
+      stateDir: defaultStateDir(),
+      twinDir: ".",
+      verbose: false,
+      passphraseFile: "/tmp/p",
+    },
+  });
+
+  for (
+    const argv of [
+      ["retry"],
+      ["pause", "--passphrase-file", "/tmp/p"],
+      ["pause", "extra"],
+      ["resume", "extra"],
+      ["resync", "extra"],
+      ["resume", "--passphrase", "secret"],
+      ["resync", "--passphrase=secret"],
+    ]
+  ) {
+    const res = parseCliArgs(argv, makeEnv());
+    assertEquals(res.ok, false, `expected failure for ${JSON.stringify(argv)}`);
+    if (!res.ok) assertEquals(res.exitCode, 64);
+  }
+});

@@ -18,7 +18,8 @@ import {
 import type { VaultEventHandler } from "../plugin/sync/events.ts";
 import { detectRejoin as detectRejoinState } from "../plugin/sync/join-plan.ts";
 import type { MassDeleteHold } from "../plugin/sync/mass-delete-hold.ts";
-import { rebuildVault, rejoinAction, startRebuildTransport } from "../plugin/sync/rebuild-flow.ts";
+import { runRejoinRebuild } from "../plugin/plumbing/sync-control.ts";
+import { rejoinAction } from "../plugin/sync/rebuild-flow.ts";
 import type { RejoinBackup } from "../plugin/sync/rejoin.ts";
 import type { RekeyCursor } from "../plugin/sync/rekey-run.ts";
 import type { HelloRekeyDecision } from "../plugin/sync/rekey-signal.ts";
@@ -86,6 +87,7 @@ export class HeadlessHost implements SyncSessionHost, VaultLockHost {
   versionStatus: VersionStatus = { kind: "ok" };
   rekeyCursor: RekeyCursor | null = null;
   rekeyElsewhere = false;
+  lastRejoinBackup: RejoinBackup | null = null;
 
   private rekeyInProgress = false;
   private shuttingDown = false;
@@ -114,7 +116,9 @@ export class HeadlessHost implements SyncSessionHost, VaultLockHost {
     this.lockFile = lock;
     try {
       if (!lock.tryLockSync(true)) {
-        throw new Error(`state dir held by another process: ${dir}`);
+        throw new Error(
+          `state dir held by another process: ${dir} (stop geode sync --watch first)`,
+        );
       }
       this.settingsPath = `${dir}/settings.json`;
       this.keyCachePath = `${dir}/key-cache.json`;
@@ -227,12 +231,10 @@ export class HeadlessHost implements SyncSessionHost, VaultLockHost {
   }
 
   async beginRejoinRebuild(): Promise<RejoinBackup | null> {
-    const transport = startRebuildTransport(this);
-    try {
-      return (await rebuildVault(this, transport, { rejoin: true })).backup;
-    } finally {
-      transport.stop();
-    }
+    this.lastRejoinBackup = null;
+    const backup = await runRejoinRebuild(this);
+    this.lastRejoinBackup = backup;
+    return backup;
   }
 
   async unlock(passphrasePath?: string): Promise<boolean> {
