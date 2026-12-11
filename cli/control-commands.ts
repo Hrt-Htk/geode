@@ -8,8 +8,7 @@ import { rejoinAction } from "../plugin/sync/rebuild-flow.ts";
 import type { RejoinBackup } from "../plugin/sync/rejoin.ts";
 import { rejoinResultText } from "../plugin/ui/setup-wizard-logic.ts";
 import type { HeadlessHost, HeadlessHostEvents, HeadlessStopReason } from "./host.ts";
-import { type BaseCmd, type CliIo, unlockHeadless, withHost } from "./runtime.ts";
-import { createSettler } from "./sync-commands.ts";
+import { type BaseCmd, type CliIo, createSettler, unlockHeadless, withHost } from "./runtime.ts";
 
 function printRejoinBackup(io: CliIo, backup: RejoinBackup | null): void {
   if (backup) io.stdout(`${rejoinResultText(backup.count, backup.folder)}\n`);

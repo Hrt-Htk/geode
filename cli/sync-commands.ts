@@ -3,7 +3,7 @@
 import { formatError, log, subscribeLog } from "../plugin/plumbing/log.ts";
 import { MASS_DELETE_NEEDS_RESUME } from "../plugin/sync/mass-delete-hold.ts";
 import type { HeadlessHost, HeadlessHostEvents } from "./host.ts";
-import { type BaseCmd, type CliIo, prepareSyncHost, withHost } from "./runtime.ts";
+import { type BaseCmd, type CliIo, createSettler, prepareSyncHost, withHost } from "./runtime.ts";
 import { createWatcher } from "./watcher.ts";
 
 const DEFAULT_TIMEOUT_SEC = 120;
@@ -13,27 +13,6 @@ export type HoldsResolveMode =
   | { kind: "restore-all" }
   | { kind: "delete-all" }
   | { kind: "delete"; paths: string[] };
-
-export function createSettler<T = number>(): {
-  promise: Promise<T>;
-  settle: (value: T) => void;
-  isSettled: () => boolean;
-} {
-  let done!: (value: T) => void;
-  let settled = false;
-  const promise = new Promise<T>((r) => {
-    done = r;
-  });
-  return {
-    promise,
-    isSettled: () => settled,
-    settle: (value: T) => {
-      if (settled) return;
-      settled = true;
-      done(value);
-    },
-  };
-}
 
 function subscribeFailureLogs(io: CliIo, onFail: () => void): () => void {
   return subscribeLog((entry) => {

@@ -20,6 +20,29 @@ export type BaseCmd = { stateDir: string; twinDir: string; verbose: boolean };
 
 export const YEAR_HOURS_100 = 876_000;
 
+const LIVE_SESSION_TIMEOUT_MS = 120_000;
+
+export function createSettler<T = number>(): {
+  promise: Promise<T>;
+  settle: (value: T) => void;
+  isSettled: () => boolean;
+} {
+  let done!: (value: T) => void;
+  let settled = false;
+  const promise = new Promise<T>((r) => {
+    done = r;
+  });
+  return {
+    promise,
+    isSettled: () => settled,
+    settle: (value: T) => {
+      if (settled) return;
+      settled = true;
+      done(value);
+    },
+  };
+}
+
 const normDir = (dir: string) => dir.replace(/\/+$/, "") || "/";
 
 export const sanitize = (s: string) => s.replace(/[\t\r\n]/g, " ");
@@ -175,4 +198,41 @@ export async function prepareSyncHost(
     return 78;
   }
   return null;
+}
+
+export function withLiveSession(
+  cmd: BaseCmd & { passphraseFile?: string },
+  io: CliIo,
+  label: string,
+  fn: (host: HeadlessHost) => Promise<number>,
+): Promise<number> {
+  const outcome = createSettler<number>();
+  const started = createSettler<void>();
+  const events: HeadlessHostEvents = {
+    onStop: (reason) => {
+      io.stderr(`${label} stopped (${reason})\n`);
+      outcome.settle(78);
+    },
+    onReconcilerStarted: () => started.settle(),
+  };
+  return withHost(cmd, io, async (host) => {
+    const timer = setTimeout(() => {
+      io.stderr(`${label} timed out waiting for the sync session to start\n`);
+      outcome.settle(1);
+    }, LIVE_SESSION_TIMEOUT_MS);
+    try {
+      const stopCode = await prepareSyncHost(host, cmd.passphraseFile, true, io);
+      if (stopCode !== null) return stopCode;
+      await Promise.race([started.promise, outcome.promise]);
+      clearTimeout(timer);
+      if (outcome.isSettled()) return await outcome.promise;
+      if (host.isRekeyInProgress()) {
+        io.stderr("re-key in progress, retry later\n");
+        return 1;
+      }
+      return await fn(host);
+    } finally {
+      clearTimeout(timer);
+    }
+  }, events);
 }

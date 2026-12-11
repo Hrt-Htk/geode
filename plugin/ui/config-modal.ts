@@ -1,6 +1,7 @@
 import { App, Modal, Notice, SearchComponent, setIcon, Setting } from "obsidian";
 import type { ConfigCategory, PluginSettings } from "../plumbing/settings-types.ts";
-import { CONFIG_CATEGORIES, toggleCategory } from "./config-scope.ts";
+import { applyCategoryToggle } from "../plumbing/scope-control.ts";
+import { CONFIG_CATEGORIES } from "./config-scope.ts";
 import { computePluginRows, type PluginRow, togglePlugin } from "./plugin-sync-list.ts";
 
 // #454: Config to sync modal, a 1:1 port of the mockup ConfigModal (#256
@@ -16,12 +17,8 @@ export type ConfigModalHost = {
   selfPluginId: string;
   saveSettings: () => Promise<void>;
   reconcileNow: () => Promise<void>;
-  /** #454: a category was switched back on: pending + catch up to the server
-   * heads (reuses the #342 folder catch-up). */
-  catchUpCategory: (category: ConfigCategory) => Promise<void>;
-  /** #454: a category was switched off: drop its pending catch-up prefixes so
-   * a toggle on-then-off before catch-up completes leaves nothing pending. */
-  dropCategory: (category: ConfigCategory) => Promise<void>;
+  configDir: string;
+  catchUpFolders: (folders: string[]) => Promise<void>;
   /** The settings "Config to sync" row's summary refreshes in place. */
   onScopeChanged: () => void;
 };
@@ -131,10 +128,17 @@ export class ConfigModal extends Modal {
       t.setValue(row.checked).onChange((v) => {
         const s = this.host.settings();
         if (row.kind === "category") {
-          s.configCategories = toggleCategory(s.configCategories, row.key as ConfigCategory, v);
-          void this.host.saveSettings();
-          if (v) void this.host.catchUpCategory(row.key as ConfigCategory);
-          else void this.host.dropCategory(row.key as ConfigCategory);
+          void applyCategoryToggle(
+            {
+              settings: s,
+              saveSettings: () => this.host.saveSettings(),
+              catchUpFolders: (folders) => this.host.catchUpFolders(folders),
+            },
+            row.key as ConfigCategory,
+            v,
+            this.host.configDir,
+            (message) => new Notice(message),
+          );
         } else {
           s.syncedPlugins = togglePlugin(s.syncedPlugins, row.key, v);
           void this.host.saveSettings();

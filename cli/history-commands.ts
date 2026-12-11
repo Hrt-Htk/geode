@@ -13,19 +13,14 @@ import {
 import { RestoreBusy, RestorePaused, RestoreUnsynced } from "../plugin/sync/history-restore.ts";
 import { RESTORE_BUSY_NOTICE, RESTORE_PAUSED_NOTICE } from "../plugin/ui/history-view.ts";
 import { deviceNameLabel } from "../plugin/ui/trash-format.ts";
-import { type HeadlessHostEvents } from "./host.ts";
 import {
   type BaseCmd,
   type CliIo,
-  prepareSyncHost,
   resolveReadContext,
   sanitize,
-  withHost,
+  withLiveSession,
 } from "./runtime.ts";
-import { createSettler } from "./sync-commands.ts";
 import { validateVaultPath } from "./trash-parse.ts";
-
-const RECONCILER_START_TIMEOUT_MS = 120_000;
 
 export type HistoryCmd = BaseCmd & {
   kind: "history";
@@ -157,31 +152,8 @@ export async function runShow(cmd: SeqCmd, io: CliIo): Promise<number> {
 }
 
 export function runRestore(cmd: SeqCmd, io: CliIo): Promise<number> {
-  const outcome = createSettler<number>();
-  const started = createSettler<void>();
-  const events: HeadlessHostEvents = {
-    onStop: (reason) => {
-      io.stderr(`restore stopped (${reason})\n`);
-      outcome.settle(78);
-    },
-    onReconcilerStarted: () => started.settle(),
-  };
-  return withHost(cmd, io, async (host) => {
-    const timer = setTimeout(() => {
-      io.stderr("restore timed out waiting for the sync session to start\n");
-      outcome.settle(1);
-    }, RECONCILER_START_TIMEOUT_MS);
+  return withLiveSession(cmd, io, "restore", async (host) => {
     try {
-      const stopCode = await prepareSyncHost(host, cmd.passphraseFile, true, io);
-      if (stopCode !== null) return stopCode;
-      await Promise.race([started.promise, outcome.promise]);
-      // Bounds only the session-start wait: a later slow restore must not hit it.
-      clearTimeout(timer);
-      if (outcome.isSettled()) return await outcome.promise;
-      if (host.isRekeyInProgress()) {
-        io.stderr("re-key in progress, retry later\n");
-        return 1;
-      }
       const found = await findRecord(host.transport!, host.keys!, cmd.path, cmd.seq);
       if ("error" in found) {
         io.stderr(`${found.error}\n`);
@@ -197,8 +169,6 @@ export function runRestore(cmd: SeqCmd, io: CliIo): Promise<number> {
     } catch (error) {
       io.stderr(`restore failed: ${restoreFailureText(error)}\n`);
       return 1;
-    } finally {
-      clearTimeout(timer);
     }
-  }, events);
+  });
 }
