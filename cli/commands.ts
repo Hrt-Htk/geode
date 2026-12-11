@@ -21,6 +21,13 @@ import {
   runDevicesRevoke,
 } from "./device-commands.ts";
 import { type ExportCmd, runExport } from "./export-commands.ts";
+import {
+  type ConfigCmd,
+  runConfigGet,
+  runConfigScope,
+  runConfigSet,
+  runConfigShow,
+} from "./config-commands.ts";
 import { runActivity, runHolds, runLogs, runStatus } from "./inspect.ts";
 import { readSecretFile } from "./host.ts";
 import {
@@ -80,7 +87,8 @@ export type CliCommand =
   | (BaseCmd & { kind: "holds-resolve"; passphraseFile?: string; mode: HoldsResolveMode })
   | TrashCmd
   | DevicesCmd
-  | VaultCmd;
+  | VaultCmd
+  | ConfigCmd;
 
 function runJoin(cmd: Extract<CliCommand, { kind: "join" }>, io: CliIo): Promise<number> {
   return withHost(cmd, io, async (host) => {
@@ -193,6 +201,11 @@ const RUNNERS: { [K in CliCommand["kind"]]: RunnerOf<K> } = {
   "vault-rename": runVaultRename,
   server: runServer,
   lock: runLock,
+  config: runConfigShow,
+  "config-get": runConfigGet,
+  "config-set": runConfigSet,
+  "config-include": runConfigScope,
+  "config-exclude": runConfigScope,
 };
 
 export function runCliCommand(cmd: CliCommand, io: CliIo): Promise<number> {

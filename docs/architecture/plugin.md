@@ -809,6 +809,7 @@ retention floor (#677, `../ops/trash-soft-delete.md` §5).
 | `plumbing/state.ts`, `state-persistence.ts` | in-memory rows + cursor, JSON persistence, throttle |
 | `plumbing/vault-lock.ts`, `key-cache.ts` | unlock/lock/leave, key cache |
 | `plumbing/sync-control.ts` | shared obsidian-free sync control (`pauseSync`, `resumeSync`, `runResyncFromScratch`, `runRejoinRebuild`) used by plugin and CLI |
+| `plumbing/scope-control.ts` | shared obsidian-free folder and config-category scope toggles with catch-up orchestration (`applyFolderToggle`, `applyCategoryToggle`) used by plugin UI and CLI |
 | `plumbing/log.ts`, `commands.ts`, `atomic-write.ts`, `bytes.ts`, `errors.ts` | log ring buffer and 10-min JSONL persistence, palette commands, file helpers |
 | `plumbing/http-platform.ts`, `scheme.ts`, `server-address.ts`, `server-host.ts` (`ui/`) | transport selection, URL schemes/host handling |
 | `plumbing/window.ts` | `windowGlobal`: the renderer's window for timers and the default transport (popout windows need it; Deno tests only have `self`) |

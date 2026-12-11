@@ -707,3 +707,183 @@ Deno.test("cli-args - rejects bad vaults, vault, server and lock usage with 64",
     if (!res.ok) assertEquals(res.exitCode, 64);
   }
 });
+
+Deno.test("cli-args - parses the config family (show, get, set, include, exclude)", () => {
+  const show = parseCliArgs(["config"], makeEnv());
+  assertEquals(show, {
+    ok: true,
+    help: false,
+    command: { kind: "config", stateDir: defaultStateDir(), twinDir: ".", verbose: false },
+  });
+
+  for (
+    const key of [
+      "sync-config",
+      "mass-delete-files",
+      "mass-delete-percent",
+      "unlock-timeout",
+      "folders",
+      "categories",
+      "plugins",
+    ]
+  ) {
+    const res = parseCliArgs(["config", "get", key], makeEnv());
+    assertEquals(res, {
+      ok: true,
+      help: false,
+      command: {
+        kind: "config-get",
+        key: key as never,
+        stateDir: defaultStateDir(),
+        twinDir: ".",
+        verbose: false,
+      },
+    });
+  }
+
+  assertEquals(parseCliArgs(["config", "set", "sync-config", "true"], makeEnv()), {
+    ok: true,
+    help: false,
+    command: {
+      kind: "config-set",
+      key: "sync-config",
+      value: true,
+      stateDir: defaultStateDir(),
+      twinDir: ".",
+      verbose: false,
+    },
+  });
+  assertEquals(parseCliArgs(["config", "set", "mass-delete-files", "5"], makeEnv()), {
+    ok: true,
+    help: false,
+    command: {
+      kind: "config-set",
+      key: "mass-delete-files",
+      value: 5,
+      stateDir: defaultStateDir(),
+      twinDir: ".",
+      verbose: false,
+    },
+  });
+  assertEquals(parseCliArgs(["config", "set", "mass-delete-percent", "100"], makeEnv()), {
+    ok: true,
+    help: false,
+    command: {
+      kind: "config-set",
+      key: "mass-delete-percent",
+      value: 100,
+      stateDir: defaultStateDir(),
+      twinDir: ".",
+      verbose: false,
+    },
+  });
+  assertEquals(parseCliArgs(["config", "set", "unlock-timeout", "48"], makeEnv()), {
+    ok: true,
+    help: false,
+    command: {
+      kind: "config-set",
+      key: "unlock-timeout",
+      value: 48,
+      stateDir: defaultStateDir(),
+      twinDir: ".",
+      verbose: false,
+    },
+  });
+
+  assertEquals(
+    parseCliArgs(
+      ["config", "include", "folder", "/Projects/Active/", "--passphrase-file", "/tmp/p"],
+      makeEnv(),
+    ),
+    {
+      ok: true,
+      help: false,
+      command: {
+        kind: "config-include",
+        scope: "folder",
+        item: "Projects/Active",
+        passphraseFile: "/tmp/p",
+        stateDir: defaultStateDir(),
+        twinDir: ".",
+        verbose: false,
+      },
+    },
+  );
+  assertEquals(parseCliArgs(["config", "exclude", "category", "hotkeys"], makeEnv()), {
+    ok: true,
+    help: false,
+    command: {
+      kind: "config-exclude",
+      scope: "category",
+      item: "hotkeys",
+      stateDir: defaultStateDir(),
+      twinDir: ".",
+      verbose: false,
+    },
+  });
+  assertEquals(parseCliArgs(["config", "include", "plugin", "dataview"], makeEnv()), {
+    ok: true,
+    help: false,
+    command: {
+      kind: "config-include",
+      scope: "plugin",
+      item: "dataview",
+      passphraseFile: undefined,
+      stateDir: defaultStateDir(),
+      twinDir: ".",
+      verbose: false,
+    },
+  });
+});
+
+Deno.test("cli-args - rejects invalid config keys, bounds, scopes and flags with 64", () => {
+  for (
+    const argv of [
+      ["config", "bogus"],
+      ["config", "get"],
+      ["config", "get", "trash-retention"],
+      ["config", "get", "debug-logging"],
+      ["config", "get", "unknown"],
+      ["config", "get", "folders", "extra"],
+      ["config", "get", "folders", "--passphrase-file", "/tmp/p"],
+      ["config", "set", "sync-config"],
+      ["config", "set", "sync-config", "yes"],
+      ["config", "set", "sync-config", "1"],
+      ["config", "set", "debug-logging", "true"],
+      ["config", "set", "trash-retention", "7"],
+      ["config", "set", "folders", "Projects"],
+      ["config", "set", "mass-delete-files", "0"],
+      ["config", "set", "mass-delete-files", "-1"],
+      ["config", "set", "mass-delete-files", "1.5"],
+      ["config", "set", "mass-delete-percent", "0"],
+      ["config", "set", "mass-delete-percent", "101"],
+      ["config", "set", "unlock-timeout", "0"],
+      ["config", "set", "unlock-timeout", "1e2"],
+      ["config", "set", "unlock-timeout", "10", "--passphrase-file", "/tmp/p"],
+      ["config", "include"],
+      ["config", "include", "folder"],
+      ["config", "include", "folders", "Projects"],
+      ["config", "exclude", "categories", "hotkeys"],
+      ["config", "include", "plugins", "dataview"],
+      ["config", "include", "category", "bogus"],
+      ["config", "include", "plugin", "geode"],
+      ["config", "exclude", "plugin", "geode"],
+      ["config", "include", "plugin", "a/b"],
+      ["config", "include", "plugin", ".."],
+      ["config", "include", "plugin", "bad\nname"],
+      ["config", "include", "folder", ""],
+      ["config", "include", "folder", "/"],
+      ["config", "include", "folder", "../escape"],
+      ["config", "include", "folder", "Geode backup"],
+      ["config", "include", "folder", "Geode backup/sub"],
+      ["config", "include", "folder", ".obsidian"],
+      ["config", "include", "folder", ".obsidian/snippets"],
+      ["config", "exclude", "folder", "Projects", "--passphrase-file", "/tmp/p"],
+      ["config", "include", "folder", "Projects", "--passphrase", "secret"],
+    ]
+  ) {
+    const res = parseCliArgs(argv, makeEnv());
+    assertEquals(res.ok, false, `expected failure for ${JSON.stringify(argv)}`);
+    if (!res.ok) assertEquals(res.exitCode, 64);
+  }
+});

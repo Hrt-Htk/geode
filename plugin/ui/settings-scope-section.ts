@@ -1,24 +1,13 @@
 import { App as ObsidianApp, Notice, Setting } from "obsidian";
 import type { SettingsRow } from "./settings-legacy.ts";
 import { SYNC_CONFIG_ROW } from "./settings-row-names.ts";
-import type { ConfigCategory, PluginSettings } from "../plumbing/settings-types.ts";
-import { configCategoryScopePrefixes } from "../plumbing/settings-types.ts";
-import {
-  catchUpOrDefer,
-  dropPendingCatchUp,
-  dropPendingEntries,
-} from "../plumbing/scope-pending.ts";
+import type { PluginSettings } from "../plumbing/settings-types.ts";
+import { applyFolderToggle } from "../plumbing/scope-control.ts";
 import { ConfigModal } from "./config-modal.ts";
 import { configSummary } from "./config-scope.ts";
 import { computePluginRows } from "./plugin-sync-list.ts";
 import { FoldersModal } from "./folders-modal.ts";
-import {
-  buildFolderTree,
-  type FolderNode,
-  folderSummary,
-  turnOff,
-  turnOn,
-} from "./folder-scope.ts";
+import { buildFolderTree, type FolderNode, folderSummary } from "./folder-scope.ts";
 
 export type ScopeSectionHost = {
   app: ObsidianApp;
@@ -117,37 +106,18 @@ export class SettingsScopeSection {
   }
 
   private async handleFolderToggled(path: string, on: boolean): Promise<void> {
-    const s = this.host.settings();
-    const folder = path + "/";
-    const next = on
-      ? turnOn(s.excludedFolders, s.includedFolders, path)
-      : turnOff(s.excludedFolders, s.includedFolders, path);
-    if (on && !s.pendingCatchUpFolders.includes(folder)) {
-      // #342: record the re-include as pending BEFORE the folder is in scope,
-      // so the reconciler can never see an in-scope file that is missing (deleted
-      // while excluded) and turn it into a delete before the server heads apply.
-      s.pendingCatchUpFolders.push(folder);
-    }
-    s.excludedFolders = next.excluded;
-    s.includedFolders = next.included;
-    await this.host.saveSettings();
+    const done = applyFolderToggle(
+      {
+        settings: this.host.settings(),
+        saveSettings: () => this.host.saveSettings(),
+        catchUpFolders: (folders) => this.host.catchUpFolders(folders),
+      },
+      path,
+      on,
+      (message) => new Notice(message),
+    );
     this.renderFoldersDesc();
-    if (on) {
-      // #342: catch up to the server heads now. On failure the folder stays
-      // pending, a notice tells the user, and the next reconnect retries.
-      await catchUpOrDefer(
-        {
-          settings: s,
-          saveSettings: () => this.host.saveSettings(),
-          catchUpFolders: (folders) => this.host.catchUpFolders(folders),
-        },
-        [folder],
-        (message) => new Notice(message),
-      );
-    } else {
-      // #342: no catch-up for an excluded folder; drop it from the pending list.
-      await dropPendingCatchUp(s, folder, () => this.host.saveSettings());
-    }
+    await done;
   }
 
   private manifests(): Record<string, { id: string; name: string }> {
@@ -172,8 +142,8 @@ export class SettingsScopeSection {
           selfPluginId: this.host.selfPluginId,
           saveSettings: () => this.host.saveSettings(),
           reconcileNow: () => this.host.reconcileNow(),
-          catchUpCategory: (c) => this.catchUpCategory(c),
-          dropCategory: (c) => this.dropCategory(c),
+          configDir: this.host.configDir,
+          catchUpFolders: (folders) => this.host.catchUpFolders(folders),
           onScopeChanged: () => this.renderConfigDesc(),
         }).open();
       });
@@ -187,31 +157,5 @@ export class SettingsScopeSection {
     const rows = computePluginRows(this.manifests(), s.syncedPlugins, this.host.selfPluginId);
     const on = rows.filter((r) => r.checked).length;
     this.configDesc.appendText(configSummary(s.configCategories, on, rows.length));
-  }
-
-  /** #454: a category was switched back on: record its path prefixes as pending
-   * and catch up to the server heads (the #342 folder mechanism, reused). */
-  private catchUpCategory(category: ConfigCategory): Promise<void> {
-    const s = this.host.settings();
-    return catchUpOrDefer(
-      {
-        settings: s,
-        saveSettings: () => this.host.saveSettings(),
-        catchUpFolders: (folders) => this.host.catchUpFolders(folders),
-      },
-      configCategoryScopePrefixes(category, this.host.configDir),
-      (message) => new Notice(message),
-    );
-  }
-
-  /** #454: a category was switched off: drop its path prefixes from the pending
-   * list so a toggle on-then-off before catch-up completes leaves nothing pending. */
-  private dropCategory(category: ConfigCategory): Promise<void> {
-    const s = this.host.settings();
-    return dropPendingEntries(
-      s,
-      configCategoryScopePrefixes(category, this.host.configDir),
-      () => this.host.saveSettings(),
-    );
   }
 }

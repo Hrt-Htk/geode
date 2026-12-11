@@ -118,7 +118,7 @@ export const DEFAULT_SETTINGS: PluginSettings = {
   lastNotifiedReleaseVersion: "",
 };
 
-const GEODE_PLUGIN_ID = "geode";
+export const GEODE_PLUGIN_ID = "geode";
 
 // Obsidian's config dir is configurable (vault.configDir); the Geode data dir
 // lives under it as <configDir>/plugins/geode. isSyncable derives both from the

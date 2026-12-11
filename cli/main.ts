@@ -5,6 +5,7 @@ import { promptSecret } from "@std/cli/prompt-secret";
 import { setDebugEnabled } from "../core/log.ts";
 import { subscribeLog } from "../plugin/plumbing/log.ts";
 import { type CliCommand, type CliIo, type HoldsResolveMode, runCliCommand } from "./commands.ts";
+import { parseConfigCommand } from "./config-commands.ts";
 import { parseDevicesCommand } from "./device-commands.ts";
 import { parseExportCommand } from "./export-commands.ts";
 import { parseHistoryCommand } from "./history-commands.ts";
@@ -41,6 +42,11 @@ Commands:
   devices         List the vault's devices as TSV (lock-free)
   devices rename  Rename this device (takes daemon.lock)
   devices revoke  Revoke a device with the admin token
+  config          Show managed sync scope and settings (lock-free)
+  config get      Print one setting or list (lock-free)
+  config set      Set a scalar setting (takes daemon.lock)
+  config include  Include a folder, config category, or plugin in sync
+  config exclude  Exclude a folder, config category, or plugin from sync
   export          Write a decrypted plaintext copy of the vault to <target>
   vaults          List the server's vaults as TSV (admin token, lock-free)
   vault rename    Rename this vault (takes daemon.lock)
@@ -126,6 +132,11 @@ const ALLOWED_FLAGS: Record<CliCommand["kind"], Set<string>> = {
   "vault-rename": new Set(GLOBAL_FLAGS),
   server: new Set(GLOBAL_FLAGS),
   lock: new Set(GLOBAL_FLAGS),
+  config: new Set(GLOBAL_FLAGS),
+  "config-get": new Set(GLOBAL_FLAGS),
+  "config-set": new Set(GLOBAL_FLAGS),
+  "config-include": new Set([...GLOBAL_FLAGS, "passphrase-file"]),
+  "config-exclude": new Set(GLOBAL_FLAGS),
 };
 
 /** Positional arguments per command: the rest of the argv before the flags. */
@@ -139,6 +150,10 @@ const POSITIONALS: Partial<Record<CliCommand["kind"], string[]>> = {
   "devices-revoke": ["<device-id>"],
   "vault-rename": ["<name>"],
   server: ["<url>"],
+  "config-get": ["<key>"],
+  "config-set": ["<key>", "<value>"],
+  "config-include": ["<scope>", "<item>"],
+  "config-exclude": ["<scope>", "<item>"],
 };
 
 /** Commands whose positionals are variadic or optional: the parser checks them. */
@@ -193,32 +208,27 @@ const SINGLE_WORD_COMMANDS = new Set<CliCommand["kind"]>([
   "lock",
 ]);
 
+const SUBCOMMANDS: Record<string, Set<string>> = {
+  holds: new Set(["resolve"]),
+  trash: new Set(["restore", "purge", "retention"]),
+  devices: new Set(["rename", "revoke"]),
+  config: new Set(["get", "set", "include", "exclude"]),
+};
+
 function resolveCommandKind(pos: string[]): { kind: CliCommand["kind"]; rest: string[] } | null {
-  if (pos[0] === "holds" && pos[1] === "resolve") {
-    return { kind: "holds-resolve", rest: pos.slice(2) };
-  }
-  if (pos[0] === "holds") return { kind: "holds", rest: pos.slice(1) };
-  if (pos[0] === "trash") {
+  const subs = SUBCOMMANDS[pos[0]];
+  if (subs) {
     const sub = pos[1];
-    if (sub === "restore" || sub === "purge" || sub === "retention") {
-      return { kind: `trash-${sub}`, rest: pos.slice(2) };
-    }
-    return { kind: "trash", rest: pos.slice(1) };
-  }
-  if (pos[0] === "devices") {
-    const sub = pos[1];
-    if (sub === "rename" || sub === "revoke") {
-      return { kind: `devices-${sub}`, rest: pos.slice(2) };
-    }
-    return { kind: "devices", rest: pos.slice(1) };
+    return subs.has(sub)
+      ? { kind: `${pos[0]}-${sub}` as CliCommand["kind"], rest: pos.slice(2) }
+      : { kind: pos[0] as CliCommand["kind"], rest: pos.slice(1) };
   }
   if (pos[0] === "vault") {
     if (pos[1] === "rename") return { kind: "vault-rename", rest: pos.slice(2) };
     return null;
   }
   const kind = pos[0] as CliCommand["kind"];
-  if (SINGLE_WORD_COMMANDS.has(kind)) return { kind, rest: pos.slice(1) };
-  return null;
+  return SINGLE_WORD_COMMANDS.has(kind) ? { kind, rest: pos.slice(1) } : null;
 }
 
 function checkAllowedAndValues(
@@ -266,6 +276,11 @@ const PARSERS: Partial<Record<CliCommand["kind"], ArgsParser>> = {
   devices: parseDevicesCommand as ArgsParser,
   "devices-rename": parseDevicesCommand as ArgsParser,
   "devices-revoke": parseDevicesCommand as ArgsParser,
+  config: parseConfigCommand as ArgsParser,
+  "config-get": parseConfigCommand as ArgsParser,
+  "config-set": parseConfigCommand as ArgsParser,
+  "config-include": parseConfigCommand as ArgsParser,
+  "config-exclude": parseConfigCommand as ArgsParser,
   export: parseExportCommand,
   history: parseHistoryCommand as ArgsParser,
   show: parseHistoryCommand as ArgsParser,
