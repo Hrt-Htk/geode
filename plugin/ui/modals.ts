@@ -33,7 +33,7 @@ import { relativeTime } from "./trash-format.ts";
 import { RekeyModal } from "./rekey-modal.ts";
 import type { RekeyKind } from "./rekey-modal-logic.ts";
 import { makeRekeyCursorStore } from "../plumbing/rekey-cursor-store.ts";
-import { finishRekey, type VaultLockHost } from "../plumbing/vault-lock.ts";
+import { finishRekey, tryCachedKeys, type VaultLockHost } from "../plumbing/vault-lock.ts";
 import { writePluginDataFile } from "../session.ts";
 
 /** #583: a window opened at one name, optionally capped at a version. */
@@ -52,6 +52,9 @@ type ModalsHost = {
   /** #522: the status input the activity footer mirrors. */
   getStatusInput: () => SyncStatusInput;
   setupWizardModal: SetupWizardModal | null;
+  passphraseModal: PassphraseModal | null;
+  unloaded: boolean;
+  isConfigured(): boolean;
   /** #464: the single open history modal (a lock closes it: no keys, no decrypt). */
   historyModal: FileHistoryModal | null;
   /** #465: the unlocked sync engine: a restore commits through it. Decides the held
@@ -244,11 +247,32 @@ export function openSettingsTab(host: ModalsHost): void {
 }
 
 export function openPassphraseModal(host: ModalsHost): void {
-  new PassphraseModal(
+  if (host.unloaded) return;
+  host.passphraseModal?.close();
+  const modal = new PassphraseModal(
     host.app,
     (p) => host.unlockVault(p),
     () => openForgotModal(host, () => openPassphraseModal(host)),
-  ).open();
+    () => {
+      if (host.passphraseModal === modal) host.passphraseModal = null;
+    },
+  );
+  host.passphraseModal = modal;
+  modal.open();
+}
+
+export function showStartupModal(host: ModalsHost & VaultLockHost): void {
+  if (!host.isConfigured()) {
+    startSetupWizard(host);
+    return;
+  }
+  if (!host.isUnlocked) {
+    void tryCachedKeys(host)
+      .then((cachedOk) => {
+        if (!cachedOk) openPassphraseModal(host);
+      })
+      .catch(() => openPassphraseModal(host));
+  }
 }
 
 // #440: setup wizard, tracked so the forgot flow can replace an open one.
