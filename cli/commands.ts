@@ -20,6 +20,7 @@ import {
   runDevicesRename,
   runDevicesRevoke,
 } from "./device-commands.ts";
+import { type ExportCmd, runExport } from "./export-commands.ts";
 import { runActivity, runHolds, runLogs, runStatus } from "./inspect.ts";
 import { readSecretFile } from "./host.ts";
 import { type BaseCmd, type CliIo, readAdminToken, unlockHeadless, withHost } from "./runtime.ts";
@@ -44,6 +45,7 @@ export type { CliIo, HoldsResolveMode };
 export type CliCommand =
   | HistoryCmd
   | SeqCmd
+  | ExportCmd
   | (BaseCmd & {
     kind: "join";
     serverUrl: string;
@@ -164,6 +166,7 @@ const RUNNERS: { [K in CliCommand["kind"]]: RunnerOf<K> } = {
   history: runHistory,
   show: runShow,
   restore: runRestore,
+  export: runExport,
   trash: runTrashList,
   "trash-restore": runTrashRestore,
   "trash-purge": runTrashPurge,

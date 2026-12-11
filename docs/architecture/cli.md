@@ -106,7 +106,7 @@ It applies no scope filter: the reconciler already filters paths via `isSyncable
   and awaiting the watch loop and any in-flight scan; once stopped, the scan completion path never
   starts `pendingRerun`.
 
-## CLI commands (`cli/main.ts`, `cli/commands.ts`, `cli/runtime.ts`, `cli/sync-commands.ts`, `cli/control-commands.ts`, `cli/inspect.ts`, `cli/history-commands.ts`, `cli/trash-commands.ts`, `cli/trash-parse.ts`, `cli/device-commands.ts`)
+## CLI commands (`cli/main.ts`, `cli/commands.ts`, `cli/runtime.ts`, `cli/sync-commands.ts`, `cli/control-commands.ts`, `cli/inspect.ts`, `cli/history-commands.ts`, `cli/trash-commands.ts`, `cli/trash-parse.ts`, `cli/device-commands.ts`, `cli/export-commands.ts`)
 
 Run via `deno task geode <command> [options]`. Global flags: `--state-dir <dir>` (precedence:
 `--state-dir` > `GEODE_STATE_DIR` > `defaultStateDir()`), `--twin <dir>` (precedence: `--twin` >
@@ -141,6 +141,7 @@ Secrets never go on argv: `--passphrase` and `--admin-token` fail with exit `64`
 | `devices` | Lock-free list of the vault's devices (`listDeviceStatus`, device token, no keys): headerless TSV `id<TAB>name<TAB>last_seen<TAB>lag<TAB>this` in server order; `last_seen` is ISO UTC and `lag` (`head_seq - applied_seq`, clamped at 0) are `-` for a never-synced device (`deviceSyncStatus` classification); `this` is `*` on the configured device; tabs/newlines in the name become spaces | `0` ok, `64` bad args, `78` unconfigured, `1` error |
 | `devices rename` | `(<name>)`: name validated with `validateDeviceName` (`plugin/ui/device-name.ts`) at parse time; takes `daemon.lock` (`withHost`), calls `renameDeviceSelf` with this device's token, and updates `settings.deviceName` + `saveSettings()` only after the server accepted the rename | `0` ok, `64` bad args/name, `78` unconfigured, `1` daemon.lock held / server error |
 | `devices revoke` | `(<device-id>) [--admin-token-file <f>]`: lock-free; refuses this device's own id (`geode leave` self-revokes) and an id absent from the device list before asking for the admin token; the revoke itself needs the admin token (`--admin-token-file` > `GEODE_ADMIN_TOKEN` > TTY prompt), without one exit `78` and revoke nothing | `0` ok, `64` bad args, `78` unconfigured / admin token needed, `1` own id / unknown id / error |
+| `export` | Lock-free write of a decrypted plaintext copy of the vault heads to `<target>` via `exportDecryptedVault` (`plugin/sync/recovery.ts`), every destination confined inside `<target>` by `DiskVault`; `<target>` must be absent or an empty folder and not equal to or inside the twin or state folder (real paths), else `64` with nothing created; prints `Exported <N> file(s) to <target>`. The export is plaintext outside the vault: the target folder's own protection is the user's problem | `0` ok, `64` bad args/refused target, `78` unconfigured/locked, `1` write/network failure (the partial folder stays) |
 
 - **Exit codes:** `0` success/signal, `1` transient/runtime error (network, timeout, dropped commit,
   re-key in progress, reconcile/watcher failure, or `daemon.lock` held), `64` invalid usage (`EX_USAGE`), `78` operator
@@ -221,5 +222,6 @@ client version, or missing configuration). Transient failures and `watcher faile
 Tests: `test/unit/cli/disk-vault.test.ts`, `test/unit/cli/headless-host.test.ts`,
 `test/unit/cli/watcher-doorbell.test.ts`, `test/unit/cli/cli-args.test.ts`,
 `test/unit/cli/cli-commands.test.ts`, `test/unit/cli/cli-history.test.ts`,
-`test/unit/cli/cli-trash.test.ts`, `test/unit/cli/cli-devices.test.ts`, and
+`test/unit/cli/cli-trash.test.ts`, `test/unit/cli/cli-devices.test.ts`,
+`test/unit/cli/cli-export.test.ts`, and
 `test/e2e/scenarios/twin-*.twin.spec.ts`.
