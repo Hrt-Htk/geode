@@ -449,6 +449,53 @@ Deno.test("cli-args - a trash path named twice is targeted once", () => {
   }
 });
 
+Deno.test("cli-args - parses export with the target positional and rejects bad export usage with 64", () => {
+  const plain = parseCliArgs(["export", "out"], makeEnv());
+  assertEquals(plain, {
+    ok: true,
+    help: false,
+    command: {
+      kind: "export",
+      stateDir: defaultStateDir(),
+      twinDir: ".",
+      verbose: false,
+      target: "out",
+      passphraseFile: undefined,
+    },
+  });
+
+  const withPass = parseCliArgs(
+    ["export", "/tmp/out", "--passphrase-file", "/tmp/p"],
+    makeEnv(),
+  );
+  assertEquals(withPass, {
+    ok: true,
+    help: false,
+    command: {
+      kind: "export",
+      stateDir: defaultStateDir(),
+      twinDir: ".",
+      verbose: false,
+      target: "/tmp/out",
+      passphraseFile: "/tmp/p",
+    },
+  });
+
+  for (
+    const argv of [
+      ["export"],
+      ["export", "a", "b"],
+      ["export", "out", "--watch"],
+      ["export", "out", "--passphrase", "secret"],
+      ["export", "out", "--out", "x"],
+    ]
+  ) {
+    const res = parseCliArgs(argv, makeEnv());
+    assertEquals(res.ok, false, `expected failure for ${JSON.stringify(argv)}`);
+    if (!res.ok) assertEquals(res.exitCode, 64);
+  }
+});
+
 Deno.test("cli-args - rejects malformed trash usage with 64", () => {
   for (
     const argv of [
