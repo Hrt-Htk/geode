@@ -13,6 +13,7 @@ import {
   openRekeyModal,
   openSettingsTab,
   openTrashModal,
+  showStartupModal,
   startSetupWizard,
 } from "./ui/modals.ts";
 import {
@@ -52,6 +53,7 @@ import type { RejoinBackup } from "./sync/rejoin.ts";
 import { StatusBar } from "./ui/statusbar.ts";
 import type { SyncStatusInput } from "./ui/sync-status.ts";
 import { SetupWizardModal } from "./ui/setup-wizard.ts";
+import type { PassphraseModal } from "./ui/passphrase-modal.ts";
 import type { FileHistoryModal } from "./ui/history-modal.ts";
 import { HISTORY_ENTRY_TITLE } from "./ui/history-view.ts";
 import { registerCommands } from "./plumbing/commands.ts";
@@ -64,7 +66,6 @@ import {
   lockVault,
   restartUnlockedSession,
   resumeAfterServerUpdate,
-  tryCachedKeys,
   unlockAfterRemoteRekeyFlow,
   unlockVault as unlockVaultWithLocalKeys,
 } from "./plumbing/vault-lock.ts";
@@ -107,6 +108,7 @@ export default class GeodePlugin extends Plugin {
   activity: ActivityRecorder | null = null;
   settingTab: GeodeSettingTab | null = null;
   setupWizardModal: SetupWizardModal | null = null;
+  passphraseModal: PassphraseModal | null = null;
   /** #464: the open file history modal; a lock, leave or re-key closes it. */
   historyModal: FileHistoryModal | null = null;
   keys: VaultKeys | null = null;
@@ -137,6 +139,7 @@ export default class GeodePlugin extends Plugin {
   syncEpoch = 0;
   private syncingProgress: { current: number; total: number } | null = null;
   deferredStartCleanup: (() => void) | null = null;
+  unloaded = false;
   // SyncSessionHost injectables (session.ts stays obsidian-free).
   isMobile = Platform.isMobile;
   notify(message: string, timeoutMs?: number): void {
@@ -144,6 +147,7 @@ export default class GeodePlugin extends Plugin {
   }
 
   async onload(): Promise<void> {
+    this.unloaded = false;
     await this.loadSettings();
     setDebugLogging(this.pluginSettings.debugLogging);
     await startLogPersistence({
@@ -205,9 +209,12 @@ export default class GeodePlugin extends Plugin {
     this.addSettingTab(this.settingTab);
     this.registerFileMenu();
     this.releases.onLayoutReady();
-    this.showStartupModal();
+    showStartupModal(this);
   }
   onunload(): void {
+    this.unloaded = true;
+    this.passphraseModal?.close();
+    this.passphraseModal = null;
     stopLogPersistence();
     this.activity?.flush();
     this.releases?.dispose();
@@ -568,18 +575,5 @@ export default class GeodePlugin extends Plugin {
     // The chain keeps going even if one apply fails; callers still see their own rejection.
     this.serverAddressChain = run.catch(() => {});
     return run;
-  }
-  private showStartupModal(): void {
-    if (!isConfigured(this.pluginSettings)) {
-      startSetupWizard(this);
-      return;
-    }
-    if (!this.isUnlocked) {
-      void tryCachedKeys(this)
-        .then((cachedOk) => {
-          if (!cachedOk) openPassphraseModal(this);
-        })
-        .catch(() => openPassphraseModal(this));
-    }
   }
 }

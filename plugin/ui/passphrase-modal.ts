@@ -16,6 +16,7 @@ export class PassphraseModal extends Modal {
     app: App,
     private onSubmit: (passphrase: string) => void | Promise<void>,
     private onForgot: () => void,
+    private onClosed?: () => void,
   ) {
     super(app);
   }
@@ -95,5 +96,6 @@ export class PassphraseModal extends Modal {
 
   onClose(): void {
     this.contentEl.empty();
+    this.onClosed?.();
   }
 }
