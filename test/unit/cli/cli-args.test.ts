@@ -474,3 +474,58 @@ Deno.test("cli-args - rejects malformed trash usage with 64", () => {
     if (!res.ok) assertEquals(res.exitCode, 64);
   }
 });
+
+Deno.test("cli-args - parses the devices family and rejects bad names, ids and flags with 64", () => {
+  const list = parseCliArgs(["devices"], makeEnv());
+  assertEquals(list, {
+    ok: true,
+    help: false,
+    command: { kind: "devices", stateDir: defaultStateDir(), twinDir: ".", verbose: false },
+  });
+
+  const rename = parseCliArgs(["devices", "rename", "  Desk A  "], makeEnv());
+  assertEquals(rename.ok, true);
+  if (rename.ok && !rename.help) {
+    assertEquals(rename.command, {
+      kind: "devices-rename",
+      name: "Desk A",
+      stateDir: defaultStateDir(),
+      twinDir: ".",
+      verbose: false,
+    });
+  }
+
+  const revoke = parseCliArgs(
+    ["devices", "revoke", "dev-2", "--admin-token-file", "/tmp/t"],
+    makeEnv(),
+  );
+  assertEquals(revoke.ok, true);
+  if (revoke.ok && !revoke.help) {
+    assertEquals(revoke.command, {
+      kind: "devices-revoke",
+      deviceId: "dev-2",
+      adminTokenFile: "/tmp/t",
+      stateDir: defaultStateDir(),
+      twinDir: ".",
+      verbose: false,
+    });
+  }
+
+  for (
+    const argv of [
+      ["devices", "rename"],
+      ["devices", "rename", ""],
+      ["devices", "rename", "x".repeat(65)],
+      ["devices", "rename", "a", "b"],
+      ["devices", "revoke"],
+      ["devices", "revoke", "id", "extra"],
+      ["devices", "bogus"],
+      ["devices", "--admin-token-file", "/tmp/t"],
+      ["devices", "rename", "--admin-token-file", "/tmp/t"],
+    ]
+  ) {
+    const res = parseCliArgs(argv, makeEnv());
+    assertEquals(res.ok, false, `expected failure for ${JSON.stringify(argv)}`);
+    if (!res.ok) assertEquals(res.exitCode, 64);
+  }
+});

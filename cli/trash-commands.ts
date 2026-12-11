@@ -19,11 +19,10 @@ import {
   loadConfiguredSettings,
   readAdminToken,
   resolveReadContext,
+  sanitize,
   withHost,
 } from "./runtime.ts";
 import type { TrashCmd } from "./trash-parse.ts";
-
-const sanitize = (s: string) => s.replace(/[\t\r\n]/g, " ");
 
 /** Every named path resolved against the trash list before anything mutates:
  * one unknown path restores or purges nothing. */

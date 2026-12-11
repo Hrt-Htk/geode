@@ -106,7 +106,7 @@ It applies no scope filter: the reconciler already filters paths via `isSyncable
   and awaiting the watch loop and any in-flight scan; once stopped, the scan completion path never
   starts `pendingRerun`.
 
-## CLI commands (`cli/main.ts`, `cli/commands.ts`, `cli/runtime.ts`, `cli/sync-commands.ts`, `cli/control-commands.ts`, `cli/inspect.ts`, `cli/history-commands.ts`, `cli/trash-commands.ts`, `cli/trash-parse.ts`)
+## CLI commands (`cli/main.ts`, `cli/commands.ts`, `cli/runtime.ts`, `cli/sync-commands.ts`, `cli/control-commands.ts`, `cli/inspect.ts`, `cli/history-commands.ts`, `cli/trash-commands.ts`, `cli/trash-parse.ts`, `cli/device-commands.ts`)
 
 Run via `deno task geode <command> [options]`. Global flags: `--state-dir <dir>` (precedence:
 `--state-dir` > `GEODE_STATE_DIR` > `defaultStateDir()`), `--twin <dir>` (precedence: `--twin` >
@@ -138,14 +138,17 @@ Secrets never go on argv: `--passphrase` and `--admin-token` fail with exit `64`
 | `trash restore` | `(<path>... \| --all)`: every path resolved against the trash list before the first restore (one unknown path restores nothing, exit `1`); `--all` is keyless (`restore-all`) and appends `, skipped <M>` when the server skipped moved-on names | `0` ok, `64` bad args, `78` unconfigured/locked, `1` not in trash / error |
 | `trash purge` | `(<path>... \| --expired \| --all) [--admin-token-file <f>]`, exactly one mode: paths pre-fetch every erase chain before the first purge and need keys; `--expired`/`--all` are keyless. A row inside the server's retention floor, and `--all`, need the admin token (`--admin-token-file` > `GEODE_ADMIN_TOKEN` > TTY prompt); without one exit `78` and purge nothing | `0` ok, `64` bad args/mode, `78` unconfigured/locked/admin token needed, `1` not in trash / history walk failed / error |
 | `trash retention` | `[<days>]`: without days, lock-free print of `retention_days`, `server_floor_days` and `effective_days` (`unavailable` when the server does not answer); with `<days>` (whole, >= 1) sets the local setting under `daemon.lock` | `0` ok, `64` bad args/days, `78` unconfigured, `1` daemon.lock held / error |
+| `devices` | Lock-free list of the vault's devices (`listDeviceStatus`, device token, no keys): headerless TSV `id<TAB>name<TAB>last_seen<TAB>lag<TAB>this` in server order; `last_seen` is ISO UTC and `lag` (`head_seq - applied_seq`, clamped at 0) are `-` for a never-synced device (`deviceSyncStatus` classification); `this` is `*` on the configured device; tabs/newlines in the name become spaces | `0` ok, `64` bad args, `78` unconfigured, `1` error |
+| `devices rename` | `(<name>)`: name validated with `validateDeviceName` (`plugin/ui/device-name.ts`) at parse time; takes `daemon.lock` (`withHost`), calls `renameDeviceSelf` with this device's token, and updates `settings.deviceName` + `saveSettings()` only after the server accepted the rename | `0` ok, `64` bad args/name, `78` unconfigured, `1` daemon.lock held / server error |
+| `devices revoke` | `(<device-id>) [--admin-token-file <f>]`: lock-free; refuses this device's own id (`geode leave` self-revokes) and an id absent from the device list before asking for the admin token; the revoke itself needs the admin token (`--admin-token-file` > `GEODE_ADMIN_TOKEN` > TTY prompt), without one exit `78` and revoke nothing | `0` ok, `64` bad args, `78` unconfigured / admin token needed, `1` own id / unknown id / error |
 
 - **Exit codes:** `0` success/signal, `1` transient/runtime error (network, timeout, dropped commit,
   re-key in progress, reconcile/watcher failure, or `daemon.lock` held), `64` invalid usage (`EX_USAGE`), `78` operator
   action needed (`EX_CONFIG`: unconfigured, locked without secret, mass-delete hold, remote re-key,
   blocked version, `resyncStop`, or `pauseAt > 0`).
 - **Daemon-lock policy:** all state-mutating commands (`join`, `unlock`, `leave`, `sync`, `pause`,
-  `resume`, `resync`, `holds resolve`, `restore`, `trash retention <days>`) acquire `daemon.lock`
-  via `withHost` (`cli/runtime.ts`); if
+  `resume`, `resync`, `holds resolve`, `restore`, `trash retention <days>`, `devices rename`) acquire
+  `daemon.lock` via `withHost` (`cli/runtime.ts`); if
   `geode sync --watch` holds the lock, they fail with exit `1` (`stop geode sync --watch first`).
   Stopping `sync --watch` before `pause` prevents `systemd` restart loops via
   `RestartPreventExitStatus=78`.
@@ -218,4 +221,5 @@ client version, or missing configuration). Transient failures and `watcher faile
 Tests: `test/unit/cli/disk-vault.test.ts`, `test/unit/cli/headless-host.test.ts`,
 `test/unit/cli/watcher-doorbell.test.ts`, `test/unit/cli/cli-args.test.ts`,
 `test/unit/cli/cli-commands.test.ts`, `test/unit/cli/cli-history.test.ts`,
-`test/unit/cli/cli-trash.test.ts`, and `test/e2e/scenarios/twin-*.twin.spec.ts`.
+`test/unit/cli/cli-trash.test.ts`, `test/unit/cli/cli-devices.test.ts`, and
+`test/e2e/scenarios/twin-*.twin.spec.ts`.

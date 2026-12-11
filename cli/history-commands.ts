@@ -19,6 +19,7 @@ import {
   type CliIo,
   prepareSyncHost,
   resolveReadContext,
+  sanitize,
   withHost,
 } from "./runtime.ts";
 import { createSettler } from "./sync-commands.ts";
@@ -36,8 +37,6 @@ export type SeqCmd = BaseCmd & {
   seq: number;
   passphraseFile?: string;
 };
-
-const sanitize = (s: string) => s.replace(/[\t\r\n]/g, " ");
 
 export function restoreFailureText(error: unknown): string {
   if (error instanceof RestoreBusy) return RESTORE_BUSY_NOTICE;
