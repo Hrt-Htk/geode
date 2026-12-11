@@ -57,6 +57,7 @@ Working rules:
 - Never swallow an error to report success: handle the specific failure or let it propagate.
 - When you commit, make each message describe its final diff; recheck after late edits.
 - Use `bash` for inspection, validation, and relevant tests.
+- Edit with the edit tool. On an oldText mismatch, re-read those lines and retry once with the current text; if it misses again, script it and assert the match count. Put overlapping or adjacent changes in one edit entry: overlapping edits in one call are rejected.
 - `deno.json` is JSONC (it has `//` comments): `json.load` fails on it; use grep.
 - Hybrid specs live in `test/e2e/scenarios/`; `test/scenarios/` holds other tests.
 - If there is supplied context or a plan, read it first.
