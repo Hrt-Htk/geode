@@ -7,7 +7,15 @@ import { leaveVault } from "../plugin/plumbing/vault-lock.ts";
 import { joinWithAdminFlow } from "../plugin/sync/flows.ts";
 import { rejoinResultText } from "../plugin/ui/setup-wizard-logic.ts";
 import { runPause, runResume, runResync } from "./control-commands.ts";
+import {
+  type HistoryCmd,
+  runHistory,
+  runRestore,
+  runShow,
+  type SeqCmd,
+} from "./history-commands.ts";
 import { runActivity, runHolds, runLogs, runStatus } from "./inspect.ts";
+import { readSecretFile } from "./host.ts";
 import { type BaseCmd, type CliIo, unlockHeadless, withHost } from "./runtime.ts";
 import {
   type HoldsResolveMode,
@@ -21,6 +29,8 @@ const YEAR_HOURS_100 = 876_000;
 export type { CliIo, HoldsResolveMode };
 
 export type CliCommand =
+  | HistoryCmd
+  | SeqCmd
   | (BaseCmd & {
     kind: "join";
     serverUrl: string;
@@ -40,8 +50,6 @@ export type CliCommand =
   | (BaseCmd & { kind: "logs" })
   | (BaseCmd & { kind: "holds" })
   | (BaseCmd & { kind: "holds-resolve"; passphraseFile?: string; mode: HoldsResolveMode });
-
-const readSecretFile = async (p: string) => (await Deno.readTextFile(p)).replace(/\r?\n$/, "");
 
 function runJoin(cmd: Extract<CliCommand, { kind: "join" }>, io: CliIo): Promise<number> {
   return withHost(cmd, io, async (host) => {
@@ -122,31 +130,30 @@ function runLeave(cmd: Extract<CliCommand, { kind: "leave" }>, io: CliIo): Promi
   });
 }
 
+type RunnerOf<K extends CliCommand["kind"]> = (
+  cmd: Extract<CliCommand, { kind: K }>,
+  io: CliIo,
+) => Promise<number>;
+
+const RUNNERS: { [K in CliCommand["kind"]]: RunnerOf<K> } = {
+  join: runJoin,
+  unlock: runUnlock,
+  leave: runLeave,
+  sync: (cmd, io) => cmd.watch ? runSyncWatch(cmd, io) : runSyncOnePass(cmd, io),
+  pause: runPause,
+  resume: runResume,
+  resync: runResync,
+  status: runStatus,
+  activity: (cmd, io) => runActivity(cmd.stateDir, io),
+  logs: (cmd, io) => Promise.resolve(runLogs(cmd.stateDir, io)),
+  holds: (cmd, io) => Promise.resolve(runHolds(cmd.stateDir, io)),
+  "holds-resolve": runHoldsResolve,
+  history: runHistory,
+  show: runShow,
+  restore: runRestore,
+};
+
 export function runCliCommand(cmd: CliCommand, io: CliIo): Promise<number> {
-  switch (cmd.kind) {
-    case "join":
-      return runJoin(cmd, io);
-    case "unlock":
-      return runUnlock(cmd, io);
-    case "leave":
-      return runLeave(cmd, io);
-    case "sync":
-      return cmd.watch ? runSyncWatch(cmd, io) : runSyncOnePass(cmd, io);
-    case "pause":
-      return runPause(cmd, io);
-    case "resume":
-      return runResume(cmd, io);
-    case "resync":
-      return runResync(cmd, io);
-    case "status":
-      return runStatus(cmd, io);
-    case "activity":
-      return runActivity(cmd.stateDir, io);
-    case "logs":
-      return Promise.resolve(runLogs(cmd.stateDir, io));
-    case "holds":
-      return Promise.resolve(runHolds(cmd.stateDir, io));
-    case "holds-resolve":
-      return runHoldsResolve(cmd, io);
-  }
+  const runner = RUNNERS[cmd.kind] as (cmd: CliCommand, io: CliIo) => Promise<number>;
+  return runner(cmd, io);
 }

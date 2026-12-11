@@ -228,6 +228,121 @@ Deno.test("cli-args - parses pause, resume, resync and rejects retry or invalid 
   }
 });
 
+Deno.test("cli-args - parses history, show, and restore with path and seq positionals", () => {
+  const history = parseCliArgs(["history", "notes/a.md"], makeEnv());
+  assertEquals(history, {
+    ok: true,
+    help: false,
+    command: {
+      kind: "history",
+      stateDir: defaultStateDir(),
+      twinDir: ".",
+      verbose: false,
+      path: "notes/a.md",
+      passphraseFile: undefined,
+    },
+  });
+
+  const show = parseCliArgs(
+    ["show", "notes/a.md", "42", "--passphrase-file", "/tmp/p"],
+    makeEnv(),
+  );
+  assertEquals(show, {
+    ok: true,
+    help: false,
+    command: {
+      kind: "show",
+      stateDir: defaultStateDir(),
+      twinDir: ".",
+      verbose: false,
+      path: "notes/a.md",
+      seq: 42,
+      passphraseFile: "/tmp/p",
+    },
+  });
+
+  const restore = parseCliArgs(["restore", "notes/b.md", "7"], makeEnv());
+  assertEquals(restore, {
+    ok: true,
+    help: false,
+    command: {
+      kind: "restore",
+      stateDir: defaultStateDir(),
+      twinDir: ".",
+      verbose: false,
+      path: "notes/b.md",
+      seq: 7,
+      passphraseFile: undefined,
+    },
+  });
+});
+
+Deno.test("cli-args - keeps numeric-looking path positionals as strings and accepts only plain-digit seq", () => {
+  const zeroPadded = parseCliArgs(["history", "007"], makeEnv());
+  assertEquals(zeroPadded, {
+    ok: true,
+    help: false,
+    command: {
+      kind: "history",
+      stateDir: defaultStateDir(),
+      twinDir: ".",
+      verbose: false,
+      path: "007",
+      passphraseFile: undefined,
+    },
+  });
+
+  for (const path of ["1e3", "0x10", "07.5"]) {
+    const res = parseCliArgs(["history", path], makeEnv());
+    assertEquals(res.ok, true);
+    if (res.ok && !res.help && res.command.kind === "history") {
+      assertEquals(res.command.path, path);
+    }
+  }
+
+  for (
+    const argv of [
+      ["show", "notes/a.md", "1e2"],
+      ["restore", "notes/a.md", "0x10"],
+      ["restore", "notes/a.md", "7.0"],
+      ["restore", "notes/a.md", "+7"],
+      ["restore", "notes/a.md", "0"],
+    ]
+  ) {
+    const res = parseCliArgs(argv, makeEnv());
+    assertEquals(res.ok, false, `expected failure for ${JSON.stringify(argv)}`);
+    if (!res.ok) assertEquals(res.exitCode, 64);
+  }
+});
+
+Deno.test("cli-args - rejects bad history, show, and restore usage with 64", () => {
+  for (
+    const argv of [
+      ["history"],
+      ["history", "a.md", "extra"],
+      ["show"],
+      ["show", "a.md"],
+      ["restore"],
+      ["restore", "a.md"],
+      ["restore", "a.md", "0"],
+      ["restore", "a.md", "-1"],
+      ["restore", "a.md", "abc"],
+      ["restore", "a.md", "1.5"],
+      ["history", "../escape.md"],
+      ["history", "notes/../a.md"],
+      ["history", "notes/\u0000a.md"],
+      ["show", "notes/a.md", "3", "--diff"],
+      ["restore", "notes/a.md", "3", "--diff"],
+      ["history", "notes/a.md", "--watch"],
+      ["restore", "notes/a.md", "3", "--passphrase", "secret"],
+    ]
+  ) {
+    const res = parseCliArgs(argv, makeEnv());
+    assertEquals(res.ok, false, `expected failure for ${JSON.stringify(argv)}`);
+    if (!res.ok) assertEquals(res.exitCode, 64);
+  }
+});
+
 Deno.test("cli-args - parses activity and logs with global flags only and rejects extra flags/args with 64", () => {
   const activity = parseCliArgs(
     ["activity", "--state-dir", "/tmp/s", "--twin", "/tmp/t"],

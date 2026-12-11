@@ -106,7 +106,7 @@ It applies no scope filter: the reconciler already filters paths via `isSyncable
   and awaiting the watch loop and any in-flight scan; once stopped, the scan completion path never
   starts `pendingRerun`.
 
-## CLI commands (`cli/main.ts`, `cli/commands.ts`, `cli/runtime.ts`, `cli/sync-commands.ts`, `cli/control-commands.ts`, `cli/inspect.ts`)
+## CLI commands (`cli/main.ts`, `cli/commands.ts`, `cli/runtime.ts`, `cli/sync-commands.ts`, `cli/control-commands.ts`, `cli/inspect.ts`, `cli/history-commands.ts`)
 
 Run via `deno task geode <command> [options]`. Global flags: `--state-dir <dir>` (precedence:
 `--state-dir` > `GEODE_STATE_DIR` > `defaultStateDir()`), `--twin <dir>` (precedence: `--twin` >
@@ -131,16 +131,27 @@ Secrets never go on argv: `--passphrase` and `--admin-token` fail with exit `64`
 | `logs` | Lock-free read of `recent-log.jsonl` (`parseLogJsonl`) formatted via `formatLogExport` (Copy-logs format); global flags only | `0` ok, `64` bad args, `1` I/O error |
 | `holds` | Lock-free read of `massDeleteHold` from `settings.json` (`cli/inspect.ts`) | `0` ok, `64` bad args, `1` error |
 | `holds resolve` | `--restore-all`, `--delete-all`, or repeatable `--delete <path>` via `SyncManager.resolveMassDeleteHold` | `0` ok, `64` bad args/path, `78` unconfigured/locked/paused, `1` error |
+| `history` | Lock-free walk of the whole version chain across renames (`HistoryWalk`, `plugin/sync/history-fetch.ts`); decrypts each row's metadata for size and the historical path, best-effort `deviceNameMap`; prints headerless TSV `seq<TAB>iso_utc<TAB>device<TAB>bytes<TAB>kind<TAB>path`, newest first, `kind` in `save \| deleted \| restored`; tabs/newlines in device/path become spaces | `0` ok, `64` bad args/path, `78` unconfigured/locked, `1` no history / network error |
+| `show` | Lock-free: resolves `seq` in the file's full walk, rejects tombstones, writes the exact reconstructed bytes (`reconstructVersion`) through `CliIo.stdoutBytes` (binary-safe, markdown and binaries alike). No built-in diff: compare with `diff -u <(geode show p <old>) <(geode show p <head>)` | `0` ok, `64` bad args/path/seq, `78` unconfigured/locked, `1` not found / tombstone / error |
+| `restore` | Takes `daemon.lock` (`withHost` + `prepareSyncHost`), waits for `onReconcilerStarted` (bounded 120 s), then `SyncManager.restoreVersion(record, path)` (`plugin/sync/sync-manager.ts`): follows renames to the current name, commits the current disk content first, writes the restored bytes, and confirms the state row's hash after the commit ack. Prints `Restored seq <seq> of <path>` or `Unchanged: seq <seq> of <path> is already the current content`; `RestoreBusy`/`RestorePaused`/`RestoreUnsynced` map to clear text (`restoreFailureText`) | `0` ok/unchanged, `64` bad args/path/seq, `78` unconfigured/locked/hold/paused/rekey-elsewhere/blocked, `1` daemon running / rekey-in-progress / not found / tombstone / `RestoreBusy`/`RestoreUnsynced` / session-start timeout |
 
 - **Exit codes:** `0` success/signal, `1` transient/runtime error (network, timeout, dropped commit,
   re-key in progress, reconcile/watcher failure, or `daemon.lock` held), `64` invalid usage (`EX_USAGE`), `78` operator
   action needed (`EX_CONFIG`: unconfigured, locked without secret, mass-delete hold, remote re-key,
   blocked version, `resyncStop`, or `pauseAt > 0`).
 - **Daemon-lock policy:** all state-mutating commands (`join`, `unlock`, `leave`, `sync`, `pause`,
-  `resume`, `resync`, `holds resolve`) acquire `daemon.lock` via `withHost` (`cli/runtime.ts`); if
+  `resume`, `resync`, `holds resolve`, `restore`) acquire `daemon.lock` via `withHost`
+  (`cli/runtime.ts`); if
   `geode sync --watch` holds the lock, they fail with exit `1` (`stop geode sync --watch first`).
   Stopping `sync --watch` before `pause` prevents `systemd` restart loops via
   `RestartPreventExitStatus=78`.
+- **History reads are lock-free:** `history` and `show` run while `geode sync --watch` is up (and
+  while paused/held): `settings.json` plus keys from a read-only `key-cache.json` or derived from
+  `--passphrase-file` with a verifier check, then plain `HttpClient` GETs. A wrong passphrase or a
+  stale verifier (re-keyed elsewhere) exits `78`.
+- **`seq` identity:** `history`/`show`/`restore` name a version by its vault-wide monotonic `seq`
+  (the same counter the sync cursor uses), stable across renames; the per-path `version` number
+  repeats across renames and is never exposed.
 - **Retry semantics:** there is no `geode retry` command (`CommitQueue.droppedOps` and
   `Transport.retryNow()` are in-memory only). To retry after a transient failure or dropped commit,
   rerun `geode sync` (one-shot scan with a fresh retry budget) or restart `geode sync --watch`.
@@ -199,4 +210,5 @@ client version, or missing configuration). Transient failures and `watcher faile
 
 Tests: `test/unit/cli/disk-vault.test.ts`, `test/unit/cli/headless-host.test.ts`,
 `test/unit/cli/watcher-doorbell.test.ts`, `test/unit/cli/cli-args.test.ts`,
-`test/unit/cli/cli-commands.test.ts`, and `test/e2e/scenarios/twin-*.twin.spec.ts`.
+`test/unit/cli/cli-commands.test.ts`, `test/unit/cli/cli-history.test.ts`, and
+`test/e2e/scenarios/twin-*.twin.spec.ts`.

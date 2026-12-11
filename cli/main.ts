@@ -3,6 +3,7 @@
 import { parseArgs } from "@std/cli/parse-args";
 import { promptSecret } from "@std/cli/prompt-secret";
 import { setDebugEnabled } from "../core/log.ts";
+import { normalizePath } from "../core/normalize.ts";
 import { subscribeLog } from "../plugin/plumbing/log.ts";
 import { type CliCommand, type CliIo, type HoldsResolveMode, runCliCommand } from "./commands.ts";
 import { defaultStateDir } from "./host.ts";
@@ -25,6 +26,9 @@ Commands:
   logs            Export recent persisted logs without taking daemon.lock
   holds           List active mass-delete hold
   holds resolve   Resolve a hold (--restore-all | --delete-all | --delete <path>)
+  history         List a file's versions across renames as TSV
+  show            Print a past version's exact bytes to stdout
+  restore         Restore a past version as a new head version
 
 Global options:
   --state-dir <dir>  Override state dir (or GEODE_STATE_DIR)
@@ -73,7 +77,31 @@ const ALLOWED_FLAGS: Record<CliCommand["kind"], Set<string>> = {
     "delete-all",
     "delete",
   ]),
+  history: new Set([...GLOBAL_FLAGS, "passphrase-file"]),
+  show: new Set([...GLOBAL_FLAGS, "passphrase-file"]),
+  restore: new Set([...GLOBAL_FLAGS, "passphrase-file"]),
 };
+
+/** Positional arguments per command: the rest of the argv before the flags. */
+const POSITIONALS: Partial<Record<CliCommand["kind"], string[]>> = {
+  history: ["<path>"],
+  show: ["<path>", "<seq>"],
+  restore: ["<path>", "<seq>"],
+};
+
+function checkPositionals(kind: CliCommand["kind"], rest: string[]): string | null {
+  const expected = POSITIONALS[kind];
+  if (!expected) {
+    return rest.length > 0 ? `unexpected argument: ${rest[0]}` : null;
+  }
+  if (rest.length < expected.length) {
+    return `${kind} requires ${expected.join(" ")}`;
+  }
+  if (rest.length > expected.length) {
+    return `unexpected argument: ${rest[expected.length]}`;
+  }
+  return null;
+}
 
 export type ParsedCliArgs =
   | { ok: true; help: true }
@@ -84,19 +112,29 @@ function usageError(message: string): ParsedCliArgs {
   return { ok: false, message, exitCode: EXIT_USAGE };
 }
 
+const SINGLE_WORD_COMMANDS = new Set<CliCommand["kind"]>([
+  "join",
+  "unlock",
+  "leave",
+  "sync",
+  "pause",
+  "resume",
+  "resync",
+  "status",
+  "activity",
+  "logs",
+  "history",
+  "show",
+  "restore",
+]);
+
 function resolveCommandKind(pos: string[]): { kind: CliCommand["kind"]; rest: string[] } | null {
   if (pos[0] === "holds" && pos[1] === "resolve") {
     return { kind: "holds-resolve", rest: pos.slice(2) };
   }
   if (pos[0] === "holds") return { kind: "holds", rest: pos.slice(1) };
-  if (
-    pos[0] === "join" || pos[0] === "unlock" || pos[0] === "leave" ||
-    pos[0] === "sync" || pos[0] === "pause" || pos[0] === "resume" ||
-    pos[0] === "resync" || pos[0] === "status" || pos[0] === "activity" ||
-    pos[0] === "logs"
-  ) {
-    return { kind: pos[0], rest: pos.slice(1) };
-  }
+  const kind = pos[0] as CliCommand["kind"];
+  if (SINGLE_WORD_COMMANDS.has(kind)) return { kind, rest: pos.slice(1) };
   return null;
 }
 
@@ -134,11 +172,37 @@ function parseHoldsResolveMode(parsed: Record<string, unknown>): HoldsResolveMod
   return { kind: "delete", paths: delPaths };
 }
 
-function buildCommand(
-  kind: CliCommand["kind"],
+function parseHistoryCommand(
+  kind: "history" | "show" | "restore",
+  rest: string[],
   parsed: Record<string, unknown>,
   base: { stateDir: string; twinDir: string; verbose: boolean },
 ): ParsedCliArgs {
+  const raw = rest[0];
+  const path = normalizePath(raw);
+  const hasControlChar = [...path].some((c) => c.charCodeAt(0) < 0x20);
+  if (path === "" || path.split("/").includes("..") || hasControlChar) {
+    return usageError(`invalid path: ${raw}`);
+  }
+  const passphraseFile = parsed["passphrase-file"] as string | undefined;
+  if (kind === "history") {
+    return { ok: true, help: false, command: { kind, ...base, path, passphraseFile } };
+  }
+  if (!/^\d+$/.test(rest[1])) return usageError(`invalid seq: ${rest[1]}`);
+  const seq = Number(rest[1]);
+  if (!Number.isSafeInteger(seq) || seq <= 0) return usageError(`invalid seq: ${rest[1]}`);
+  return { ok: true, help: false, command: { kind, ...base, path, seq, passphraseFile } };
+}
+
+function buildCommand(
+  kind: CliCommand["kind"],
+  rest: string[],
+  parsed: Record<string, unknown>,
+  base: { stateDir: string; twinDir: string; verbose: boolean },
+): ParsedCliArgs {
+  if (POSITIONALS[kind]) {
+    return parseHistoryCommand(kind as "history" | "show" | "restore", rest, parsed, base);
+  }
   if (kind === "join") {
     const serverUrl = parsed.server as string | undefined;
     const vaultId = parsed.vault as string | undefined;
@@ -200,7 +264,8 @@ function buildCommand(
       },
     };
   }
-  return { ok: true, help: false, command: { kind, ...base } };
+  const simpleKind = kind as "leave" | "pause" | "status" | "activity" | "logs" | "holds";
+  return { ok: true, help: false, command: { kind: simpleKind, ...base } };
 }
 
 export function parseCliArgs(
@@ -209,7 +274,8 @@ export function parseCliArgs(
 ): ParsedCliArgs {
   let badFlagError: string | null = null;
   const parsed = parseArgs(argv, {
-    string: STRING_FLAGS,
+    // "_" keeps numeric-looking positionals ("007", "1e3") strings.
+    string: [...STRING_FLAGS, "_"],
     boolean: BOOL_FLAGS,
     collect: ["delete"],
     alias: { h: "help" },
@@ -231,7 +297,8 @@ export function parseCliArgs(
 
   const resolved = resolveCommandKind(pos);
   if (!resolved) return usageError(`unknown command: ${pos[0]}`);
-  if (resolved.rest.length > 0) return usageError(`unexpected argument: ${resolved.rest[0]}`);
+  const positionalError = checkPositionals(resolved.kind, resolved.rest);
+  if (positionalError) return usageError(positionalError);
 
   const flagError = checkAllowedAndValues(resolved.kind, parsed);
   if (flagError) return usageError(flagError);
@@ -240,7 +307,7 @@ export function parseCliArgs(
     env.get("GEODE_STATE_DIR") ||
     defaultStateDir();
   const twinDir = (parsed.twin as string | undefined) || env.get("GEODE_TWIN_DIR") || ".";
-  return buildCommand(resolved.kind, parsed, {
+  return buildCommand(resolved.kind, resolved.rest, parsed, {
     stateDir,
     twinDir,
     verbose: parsed.verbose === true,
@@ -249,13 +316,18 @@ export function parseCliArgs(
 
 function makeStdIo(): CliIo {
   const enc = new TextEncoder();
+  const writeAll = (stream: "stdout" | "stderr", bytes: Uint8Array) => {
+    let at = 0;
+    while (at < bytes.length) {
+      at += stream === "stdout"
+        ? Deno.stdout.writeSync(bytes.subarray(at))
+        : Deno.stderr.writeSync(bytes.subarray(at));
+    }
+  };
   return {
-    stdout: (text: string) => {
-      Deno.stdout.writeSync(enc.encode(text));
-    },
-    stderr: (text: string) => {
-      Deno.stderr.writeSync(enc.encode(text));
-    },
+    stdout: (text: string) => writeAll("stdout", enc.encode(text)),
+    stderr: (text: string) => writeAll("stderr", enc.encode(text)),
+    stdoutBytes: (bytes: Uint8Array) => writeAll("stdout", bytes),
     promptSecret: (label: string) => promptSecret(label, { mask: "" }),
     env: Deno.env,
   };

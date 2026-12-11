@@ -70,6 +70,7 @@ function makeIo(signal?: AbortSignal): { io: CliIo; out: string[]; err: string[]
     io: {
       stdout: (text: string) => out.push(text),
       stderr: (text: string) => err.push(text),
+      stdoutBytes: () => {},
       promptSecret: () => null,
       env: { get: () => undefined },
       signal,

@@ -132,6 +132,7 @@ function makeIo(
     io: {
       stdout: (text: string) => out.push(text),
       stderr: (text: string) => err.push(text),
+      stdoutBytes: () => {},
       promptSecret: () => promptValue,
       env: { get: () => undefined },
       signal,
