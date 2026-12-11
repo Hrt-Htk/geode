@@ -15,7 +15,7 @@ export type HoldsResolveMode =
   | { kind: "delete-all" }
   | { kind: "delete"; paths: string[] };
 
-function createSettler<T = number>(): {
+export function createSettler<T = number>(): {
   promise: Promise<T>;
   settle: (value: T) => void;
   isSettled: () => boolean;

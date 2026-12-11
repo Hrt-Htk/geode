@@ -231,6 +231,7 @@ export class HeadlessHost implements SyncSessionHost, VaultLockHost {
   }
 
   async beginRejoinRebuild(): Promise<RejoinBackup | null> {
+    this.lastRejoinBackup = null;
     const backup = await runRejoinRebuild(this);
     this.lastRejoinBackup = backup;
     return backup;

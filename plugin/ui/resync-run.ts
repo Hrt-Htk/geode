@@ -99,9 +99,8 @@ export async function runResync(host: ResyncRunHost): Promise<void> {
   const progress = new ResyncProgress(host);
   progress.update({ current: 0, total: 0 });
   try {
-    const result = await runResyncFromScratch(host, (p) => progress.update(p));
-    if (result.kind === "resync") progress.done(result.stats.appliedFiles);
-    else progress.stop();
+    const stats = await runResyncFromScratch(host, (p) => progress.update(p));
+    progress.done(stats.appliedFiles);
   } catch (error) {
     // A restart leaves a transport behind; a rebuild that stopped for good leaves none, and
     // then the stopped state is the only thing telling sync's own story.

@@ -534,3 +534,19 @@ Deno.test("HeadlessHost - constructor closes lock file when tryLockSync throws",
     d.cleanup();
   }
 });
+
+Deno.test("HeadlessHost - beginRejoinRebuild resets stale lastRejoinBackup before running", async () => {
+  const d = await makeDirs();
+  try {
+    const host = new HeadlessHost(d.twinDir, d.stateDir);
+    try {
+      host.lastRejoinBackup = { count: 2, folder: "Geode backup/old" };
+      await assertRejects(() => host.beginRejoinRebuild(), Error);
+      assertEquals(host.lastRejoinBackup, null);
+    } finally {
+      await host.shutdown();
+    }
+  } finally {
+    d.cleanup();
+  }
+});

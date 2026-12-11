@@ -18,10 +18,6 @@ export type ResumeResult =
   | { status: "not-paused" }
   | { status: "resumed"; backup: RejoinBackup | null };
 
-export type ResyncResult =
-  | { kind: "resync"; stats: RecoveryStats }
-  | { kind: "rejoin"; backup: RejoinBackup | null };
-
 export async function pauseSync(host: SyncControlHost): Promise<boolean> {
   if (host.pluginSettings.pauseAt > 0) return false;
   host.pluginSettings.pauseAt = Date.now();
@@ -49,12 +45,8 @@ export async function resumeSync(
 export async function runResyncFromScratch(
   host: SyncControlHost,
   onProgress?: (progress: ProgressInfo) => void,
-): Promise<ResyncResult> {
-  if (rejoinAction(host.pluginSettings) === "rejoin") {
-    return { kind: "rejoin", backup: await runRejoinRebuild(host, onProgress) };
-  }
-  const stats = await rebuildVault(host, null, { onProgress });
-  return { kind: "resync", stats };
+): Promise<RecoveryStats> {
+  return await rebuildVault(host, null, { onProgress });
 }
 
 export async function runRejoinRebuild(

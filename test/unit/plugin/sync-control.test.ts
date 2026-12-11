@@ -206,12 +206,28 @@ Deno.test("sync-control - resumeSync on rejoinIncomplete keeps pauseAt until reb
       rejoinIncomplete: true,
     });
     await assertRejects(() => resumeSync(host), Error);
+    assert(!events.includes("saveSettings:pauseAt=0"), "must not clear pauseAt before rejoin");
     assert(settings.pauseAt > 0, "failed rejoin must keep pauseAt set");
     assertEquals(settings.rejoinIncomplete, true);
     assert(
       events.some((e) => e.startsWith("statusBar.setPausedAt:") && !e.endsWith(":0")),
       "restores paused status bar on rejoin failure",
     );
+
+    const locked = makeHost({
+      serverUrl: `http://127.0.0.1:${port}`,
+      pauseAt: 999,
+      rejoinIncomplete: true,
+    });
+    locked.host.keys = null;
+    await assertRejects(
+      () => resumeSync(locked.host),
+      Error,
+      "vault must be unlocked before resync",
+    );
+    assertEquals(locked.settings.pauseAt, 999);
+    assertEquals(locked.settings.rejoinIncomplete, true);
+    assert(!locked.events.includes("saveSettings:pauseAt=0"));
   } finally {
     globalThis.WebSocket = realWebSocket;
     await shutdown();
@@ -239,19 +255,12 @@ Deno.test("sync-control - runResyncFromScratch checks unlock and rebuilds cleanl
     const { host } = makeHost({ serverUrl: `http://127.0.0.1:${port}` });
     const res = await runResyncFromScratch(host);
     assertEquals(res, {
-      kind: "resync",
-      stats: { totalHeads: 0, appliedFiles: 0, deletedFiles: 0, latestSeq: 0, backup: null },
+      totalHeads: 0,
+      appliedFiles: 0,
+      deletedFiles: 0,
+      latestSeq: 0,
+      backup: null,
     });
-
-    const rejoin = makeHost({
-      serverUrl: `http://127.0.0.1:${port}`,
-      pauseAt: 999,
-      rejoinIncomplete: true,
-    });
-    const rejoinRes = await runResyncFromScratch(rejoin.host);
-    assertEquals(rejoinRes, { kind: "rejoin", backup: null });
-    assertEquals(rejoin.settings.rejoinIncomplete, false);
-    assertEquals(rejoin.settings.pauseAt, 0);
   } finally {
     globalThis.WebSocket = realWebSocket;
     await shutdown();

@@ -394,6 +394,7 @@ Deno.test("cli-commands - sync and sync --watch return 78 on pre-start guards", 
     );
 
     await seedConfiguredState(d.stateDir, { resyncStop: "interrupted" });
+    const resyncStoppedIo = makeIo();
     assertEquals(
       await runCliCommand(
         {
@@ -405,12 +406,14 @@ Deno.test("cli-commands - sync and sync --watch return 78 on pre-start guards", 
           timeoutSec: 5,
           passphraseFile: passFile,
         },
-        makeIo().io,
+        resyncStoppedIo.io,
       ),
       78,
     );
+    assert(resyncStoppedIo.err.join("").includes("run geode resync"));
 
     await seedConfiguredState(d.stateDir, { pauseAt: 12345 });
+    const pausedIo = makeIo();
     assertEquals(
       await runCliCommand(
         {
@@ -422,10 +425,11 @@ Deno.test("cli-commands - sync and sync --watch return 78 on pre-start guards", 
           timeoutSec: 5,
           passphraseFile: passFile,
         },
-        makeIo().io,
+        pausedIo.io,
       ),
       78,
     );
+    assert(pausedIo.err.join("").includes("run geode resume"));
   } finally {
     d.cleanup();
   }
@@ -1061,6 +1065,23 @@ Deno.test("cli-commands - resume handles unconfigured, not-paused, normal withou
     ) as PluginSettings;
     assertEquals(afterRejoin.pauseAt, 0);
     assertEquals(afterRejoin.rejoinIncomplete, false);
+
+    // Normal resume prints resyncStop hint while preserving resyncStop
+    await seedConfiguredState(d.stateDir, {
+      serverUrl: `http://127.0.0.1:${port}`,
+      pauseAt: 12345,
+      resyncStop: "disk error",
+    });
+    const resyncHint = makeIo();
+    assertEquals(
+      await runCliCommand(
+        { kind: "resume", stateDir: d.stateDir, twinDir: d.twinDir, verbose: false },
+        resyncHint.io,
+      ),
+      0,
+    );
+    assert(resyncHint.out.join("").includes("Sync resumed"));
+    assert(resyncHint.out.join("").includes("run geode resync"));
   } finally {
     globalThis.WebSocket = realWebSocket;
     await shutdown();
@@ -1185,6 +1206,139 @@ Deno.test("cli-commands - resync clears resyncStop, preserves pauseAt, gates hel
     ) as PluginSettings;
     assertEquals(afterRejoin.rejoinIncomplete, false);
     assertEquals(afterRejoin.pauseAt, 0);
+  } finally {
+    globalThis.WebSocket = realWebSocket;
+    await shutdown();
+    d.cleanup();
+  }
+});
+
+Deno.test("cli-commands - resync exits 78 on blocked and rekey-elsewhere without running HTTP rebuild", async () => {
+  const d = await makeDirs();
+  let headsRequests = 0;
+  const { port, shutdown } = serveOnPortZero((req) => {
+    if (req.url.includes("/heads")) {
+      headsRequests++;
+      return new Response("");
+    }
+    return new Response("not found", { status: 404 });
+  });
+  globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket;
+  try {
+    const { passFile } = await seedConfiguredState(d.stateDir, {
+      serverUrl: `http://127.0.0.1:${port}`,
+    });
+
+    // 1. Version blocked during WS handshake -> 78 without HTTP rebuild
+    FakeWebSocket.mode = "blocked";
+    const blocked = makeIo();
+    assertEquals(
+      await withTimeout(
+        runCliCommand(
+          {
+            kind: "resync",
+            stateDir: d.stateDir,
+            twinDir: d.twinDir,
+            verbose: false,
+            passphraseFile: passFile,
+          },
+          blocked.io,
+        ),
+        "resync blocked",
+      ),
+      78,
+    );
+    assertEquals(headsRequests, 0);
+    assert(blocked.err.join("").includes("resync stopped (blocked)"));
+
+    // 2. Remote re-key with cached keys -> 78, clears key cache, no resyncStop written
+    FakeWebSocket.mode = "live";
+    assertEquals(
+      await runCliCommand(
+        {
+          kind: "unlock",
+          stateDir: d.stateDir,
+          twinDir: d.twinDir,
+          verbose: false,
+          passphraseFile: passFile,
+        },
+        makeIo().io,
+      ),
+      0,
+    );
+    await Deno.stat(`${d.stateDir}/key-cache.json`);
+
+    FakeWebSocket.mode = "rekey";
+    const rekeyed = makeIo();
+    assertEquals(
+      await withTimeout(
+        runCliCommand(
+          { kind: "resync", stateDir: d.stateDir, twinDir: d.twinDir, verbose: false },
+          rekeyed.io,
+        ),
+        "resync rekey-elsewhere",
+      ),
+      78,
+    );
+    assertEquals(headsRequests, 0);
+    assert(rekeyed.err.join("").includes("resync stopped (rekey-elsewhere)"));
+    const saved = JSON.parse(
+      await Deno.readTextFile(`${d.stateDir}/settings.json`),
+    ) as PluginSettings;
+    assertEquals(saved.resyncStop, "");
+    await assertRejects(() => Deno.stat(`${d.stateDir}/key-cache.json`), Deno.errors.NotFound);
+  } finally {
+    globalThis.WebSocket = realWebSocket;
+    await shutdown();
+    d.cleanup();
+  }
+});
+
+Deno.test("cli-commands - resume and resync exit 1 on failed rejoin, keep pauseAt/rejoinIncomplete, and release daemon.lock", async () => {
+  const d = await makeDirs();
+  const { port, shutdown } = serveOnPortZero((req) => {
+    if (req.url.includes("/heads")) {
+      return new Response("server boom", { status: 500 });
+    }
+    return new Response("not found", { status: 404 });
+  });
+  globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket;
+  try {
+    FakeWebSocket.mode = "live";
+    const { passFile } = await seedConfiguredState(d.stateDir, {
+      serverUrl: `http://127.0.0.1:${port}`,
+      pauseAt: 999,
+      rejoinIncomplete: true,
+    });
+
+    for (const kind of ["resume", "resync"] as const) {
+      const io = makeIo();
+      assertEquals(
+        await withTimeout(
+          runCliCommand(
+            {
+              kind,
+              stateDir: d.stateDir,
+              twinDir: d.twinDir,
+              verbose: false,
+              passphraseFile: passFile,
+            },
+            io.io,
+          ),
+          `${kind} failed rejoin`,
+        ),
+        1,
+      );
+      const saved = JSON.parse(
+        await Deno.readTextFile(`${d.stateDir}/settings.json`),
+      ) as PluginSettings;
+      assert(saved.pauseAt > 0);
+      assertEquals(saved.rejoinIncomplete, true);
+
+      // daemon.lock was released in finally
+      const lockCheck = new HeadlessHost(d.twinDir, d.stateDir);
+      await lockCheck.shutdown();
+    }
   } finally {
     globalThis.WebSocket = realWebSocket;
     await shutdown();
