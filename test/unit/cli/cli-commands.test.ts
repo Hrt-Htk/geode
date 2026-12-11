@@ -9,6 +9,7 @@ import { deriveKeys, makeVerifier } from "../../../core/crypto.ts";
 import { b64encode } from "../../../core/protocol.ts";
 import { log, subscribeLog } from "../../../plugin/plumbing/log.ts";
 import { DEFAULT_SETTINGS, type PluginSettings } from "../../../plugin/plumbing/settings-types.ts";
+import { serveOnPortZero } from "../../helpers/port.ts";
 
 const TEST_KDF = { ops: 1, mem: 8192 };
 const realWebSocket = globalThis.WebSocket;
@@ -895,6 +896,298 @@ Deno.test("cli-commands - join refuses switching vault when already configured",
     );
     assert(res.err.join("").includes("leave"));
   } finally {
+    d.cleanup();
+  }
+});
+
+Deno.test("cli-commands - pause handles unconfigured 78, idempotency, and daemon.lock conflict", async () => {
+  const d = await makeDirs();
+  try {
+    assertEquals(
+      await runCliCommand(
+        { kind: "pause", stateDir: d.stateDir, twinDir: d.twinDir, verbose: false },
+        makeIo().io,
+      ),
+      78,
+    );
+
+    await seedConfiguredState(d.stateDir);
+    const first = makeIo();
+    assertEquals(
+      await runCliCommand(
+        { kind: "pause", stateDir: d.stateDir, twinDir: d.twinDir, verbose: false },
+        first.io,
+      ),
+      0,
+    );
+    assert(first.out.join("").includes("Sync paused"));
+    const saved1 = JSON.parse(
+      await Deno.readTextFile(`${d.stateDir}/settings.json`),
+    ) as PluginSettings;
+    assert(saved1.pauseAt > 0);
+
+    const second = makeIo();
+    assertEquals(
+      await runCliCommand(
+        { kind: "pause", stateDir: d.stateDir, twinDir: d.twinDir, verbose: false },
+        second.io,
+      ),
+      0,
+    );
+    assert(second.out.join("").includes("Already paused"));
+    const saved2 = JSON.parse(
+      await Deno.readTextFile(`${d.stateDir}/settings.json`),
+    ) as PluginSettings;
+    assertEquals(saved2.pauseAt, saved1.pauseAt);
+
+    const host = new HeadlessHost(d.twinDir, d.stateDir);
+    try {
+      const held = makeIo();
+      assertEquals(
+        await runCliCommand(
+          { kind: "pause", stateDir: d.stateDir, twinDir: d.twinDir, verbose: false },
+          held.io,
+        ),
+        1,
+      );
+      assert(held.err.join("").includes("stop geode sync --watch first"));
+    } finally {
+      await host.shutdown();
+    }
+  } finally {
+    d.cleanup();
+  }
+});
+
+Deno.test("cli-commands - resume handles unconfigured, not-paused, normal without secret, hold hint, and single-rebuild rejoin", async () => {
+  const d = await makeDirs();
+  let headsRequests = 0;
+  const { port, shutdown } = serveOnPortZero((req) => {
+    if (req.url.includes("/heads")) {
+      headsRequests++;
+      return new Response("");
+    }
+    return new Response("not found", { status: 404 });
+  });
+  globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket;
+  try {
+    FakeWebSocket.mode = "live";
+    assertEquals(
+      await runCliCommand(
+        { kind: "resume", stateDir: d.stateDir, twinDir: d.twinDir, verbose: false },
+        makeIo().io,
+      ),
+      78,
+    );
+
+    const { passFile } = await seedConfiguredState(d.stateDir, {
+      serverUrl: `http://127.0.0.1:${port}`,
+      pauseAt: 0,
+    });
+    const notPaused = makeIo();
+    assertEquals(
+      await runCliCommand(
+        { kind: "resume", stateDir: d.stateDir, twinDir: d.twinDir, verbose: false },
+        notPaused.io,
+      ),
+      0,
+    );
+    assert(notPaused.out.join("").includes("Not paused"));
+
+    // Normal resume works without passphrase and preserves hold hint
+    await seedConfiguredState(d.stateDir, {
+      serverUrl: `http://127.0.0.1:${port}`,
+      pauseAt: 12345,
+      massDeleteHold: { files: [{ path: "a.md", mtime: 1 }], totalTracked: 1, detectedAt: 1 },
+    });
+    const normal = makeIo();
+    assertEquals(
+      await runCliCommand(
+        { kind: "resume", stateDir: d.stateDir, twinDir: d.twinDir, verbose: false },
+        normal.io,
+      ),
+      0,
+    );
+    assert(normal.out.join("").includes("Sync resumed"));
+    assert(normal.out.join("").includes("geode holds"));
+    const afterNormal = JSON.parse(
+      await Deno.readTextFile(`${d.stateDir}/settings.json`),
+    ) as PluginSettings;
+    assertEquals(afterNormal.pauseAt, 0);
+    assert(afterNormal.massDeleteHold !== null);
+
+    // rejoinIncomplete locked -> 78 without clearing pauseAt
+    await seedConfiguredState(d.stateDir, {
+      serverUrl: `http://127.0.0.1:${port}`,
+      pauseAt: 999,
+      rejoinIncomplete: true,
+    });
+    assertEquals(
+      await runCliCommand(
+        { kind: "resume", stateDir: d.stateDir, twinDir: d.twinDir, verbose: false },
+        makeIo().io,
+      ),
+      78,
+    );
+    const stillPaused = JSON.parse(
+      await Deno.readTextFile(`${d.stateDir}/settings.json`),
+    ) as PluginSettings;
+    assertEquals(stillPaused.pauseAt, 999);
+    assertEquals(stillPaused.rejoinIncomplete, true);
+
+    // rejoinIncomplete unlocked -> runs ONE rebuild and clears both markers
+    headsRequests = 0;
+    const rejoin = makeIo();
+    assertEquals(
+      await withTimeout(
+        runCliCommand(
+          {
+            kind: "resume",
+            stateDir: d.stateDir,
+            twinDir: d.twinDir,
+            verbose: false,
+            passphraseFile: passFile,
+          },
+          rejoin.io,
+        ),
+        "resume rejoinIncomplete",
+      ),
+      0,
+    );
+    assertEquals(headsRequests, 1);
+    assert(rejoin.out.join("").includes("Sync resumed"));
+    const afterRejoin = JSON.parse(
+      await Deno.readTextFile(`${d.stateDir}/settings.json`),
+    ) as PluginSettings;
+    assertEquals(afterRejoin.pauseAt, 0);
+    assertEquals(afterRejoin.rejoinIncomplete, false);
+  } finally {
+    globalThis.WebSocket = realWebSocket;
+    await shutdown();
+    d.cleanup();
+  }
+});
+
+Deno.test("cli-commands - resync clears resyncStop, preserves pauseAt, gates held+paused 78, and runs one rebuild on rejoinIncomplete", async () => {
+  const d = await makeDirs();
+  let headsRequests = 0;
+  const { port, shutdown } = serveOnPortZero((req) => {
+    if (req.url.includes("/heads")) {
+      headsRequests++;
+      return new Response("");
+    }
+    return new Response("not found", { status: 404 });
+  });
+  globalThis.WebSocket = FakeWebSocket as unknown as typeof WebSocket;
+  try {
+    FakeWebSocket.mode = "live";
+    assertEquals(
+      await runCliCommand(
+        { kind: "resync", stateDir: d.stateDir, twinDir: d.twinDir, verbose: false },
+        makeIo().io,
+      ),
+      78,
+    );
+
+    const { passFile } = await seedConfiguredState(d.stateDir, {
+      serverUrl: `http://127.0.0.1:${port}`,
+      pauseAt: 777,
+      resyncStop: "interrupted",
+    });
+
+    // Locked -> 78
+    assertEquals(
+      await runCliCommand(
+        { kind: "resync", stateDir: d.stateDir, twinDir: d.twinDir, verbose: false },
+        makeIo().io,
+      ),
+      78,
+    );
+
+    // Clears resyncStop while preserving user pauseAt
+    headsRequests = 0;
+    const ok = makeIo();
+    assertEquals(
+      await withTimeout(
+        runCliCommand(
+          {
+            kind: "resync",
+            stateDir: d.stateDir,
+            twinDir: d.twinDir,
+            verbose: false,
+            passphraseFile: passFile,
+          },
+          ok.io,
+        ),
+        "resync clears resyncStop",
+      ),
+      0,
+    );
+    assertEquals(headsRequests, 1);
+    assert(ok.out.join("").includes("Resync complete (applied 0, deleted 0, seq 0)"));
+    const afterOk = JSON.parse(
+      await Deno.readTextFile(`${d.stateDir}/settings.json`),
+    ) as PluginSettings;
+    assertEquals(afterOk.resyncStop, "");
+    assertEquals(afterOk.pauseAt, 777);
+
+    // Held + paused -> 78
+    await seedConfiguredState(d.stateDir, {
+      serverUrl: `http://127.0.0.1:${port}`,
+      pauseAt: 777,
+      massDeleteHold: { files: [{ path: "a.md", mtime: 1 }], totalTracked: 1, detectedAt: 1 },
+    });
+    assertEquals(
+      await withTimeout(
+        runCliCommand(
+          {
+            kind: "resync",
+            stateDir: d.stateDir,
+            twinDir: d.twinDir,
+            verbose: false,
+            passphraseFile: passFile,
+          },
+          makeIo().io,
+        ),
+        "resync held+paused",
+      ),
+      78,
+    );
+
+    // rejoinIncomplete -> one rebuild, not two
+    await seedConfiguredState(d.stateDir, {
+      serverUrl: `http://127.0.0.1:${port}`,
+      pauseAt: 999,
+      rejoinIncomplete: true,
+    });
+    headsRequests = 0;
+    const rejoin = makeIo();
+    assertEquals(
+      await withTimeout(
+        runCliCommand(
+          {
+            kind: "resync",
+            stateDir: d.stateDir,
+            twinDir: d.twinDir,
+            verbose: false,
+            passphraseFile: passFile,
+          },
+          rejoin.io,
+        ),
+        "resync rejoinIncomplete",
+      ),
+      0,
+    );
+    assertEquals(headsRequests, 1);
+    assert(rejoin.out.join("").includes("Resync complete (rejoin)"));
+    const afterRejoin = JSON.parse(
+      await Deno.readTextFile(`${d.stateDir}/settings.json`),
+    ) as PluginSettings;
+    assertEquals(afterRejoin.rejoinIncomplete, false);
+    assertEquals(afterRejoin.pauseAt, 0);
+  } finally {
+    globalThis.WebSocket = realWebSocket;
+    await shutdown();
     d.cleanup();
   }
 });

@@ -1,7 +1,11 @@
 import { Notice } from "obsidian";
+import {
+  runRejoinRebuild as runSharedRejoinRebuild,
+  runResyncFromScratch,
+  type SyncControlHost,
+} from "../plumbing/sync-control.ts";
 import type { RejoinBackup } from "../sync/rejoin.ts";
 import type { ProgressInfo } from "../sync/recovery.ts";
-import { type RebuildHost, rebuildVault, startRebuildTransport } from "../sync/rebuild-flow.ts";
 import {
   resyncCopy,
   resyncDoneNotice,
@@ -12,8 +16,12 @@ import {
 
 /** #54: what the two rebuild entry points need from the plugin: the rebuild host, the bar
  * they report through, and the session epoch they belong to. */
-export type ResyncRunHost = RebuildHost & {
-  statusBar: { setResync(state: ResyncState | null): void; setPausedAt(ts: number): void } | null;
+type ResyncRunHost = SyncControlHost & {
+  statusBar:
+    | (NonNullable<SyncControlHost["statusBar"]> & {
+      setResync(state: ResyncState | null): void;
+    })
+    | null;
 };
 
 /** #54: one notice that updates in place while the run goes (about four renders a second),
@@ -91,10 +99,9 @@ export async function runResync(host: ResyncRunHost): Promise<void> {
   const progress = new ResyncProgress(host);
   progress.update({ current: 0, total: 0 });
   try {
-    const result = await rebuildVault(host, null, {
-      onProgress: (p) => progress.update(p),
-    });
-    progress.done(result.appliedFiles);
+    const result = await runResyncFromScratch(host, (p) => progress.update(p));
+    if (result.kind === "resync") progress.done(result.stats.appliedFiles);
+    else progress.stop();
   } catch (error) {
     // A restart leaves a transport behind; a rebuild that stopped for good leaves none, and
     // then the stopped state is the only thing telling sync's own story.
@@ -108,18 +115,11 @@ export async function runResync(host: ResyncRunHost): Promise<void> {
  * one), then report where the doubt was set aside. #54: the same running surfaces as the
  * command, but a failure keeps its own answer: the pause, and the join's notice. */
 export async function runRejoinRebuild(host: ResyncRunHost): Promise<RejoinBackup | null> {
-  const transport = startRebuildTransport(host);
   const progress = new ResyncProgress(host);
   progress.update({ current: 0, total: 0 });
   try {
-    return (await rebuildVault(host, transport, {
-      rejoin: true,
-      onProgress: (p) => progress.update(p),
-    })).backup;
+    return await runSharedRejoinRebuild(host, (p) => progress.update(p));
   } finally {
-    transport.stop();
     progress.stop();
-    // Not an unconditional zero: a pause the user chose survives a rejoin.
-    host.statusBar?.setPausedAt(host.pluginSettings.pauseAt);
   }
 }

@@ -44,7 +44,8 @@ UI-only members (`statusBar`, `settingTab`, `activity`) are `null`; `setSyncingP
 `onServerVersion` no-op; `onBlocked`, `onMassDeleteHold`, and `notify` log through
 `plugin/plumbing/log.ts`; `isMobile` is `false`; and `manifest.version` comes from `package.json`.
 `restartUnlockedSession` routes incomplete rejoins through `beginRejoinRebuild`
-(`startRebuildTransport` and `rebuildVault` in `plugin/sync/rebuild-flow.ts`).
+(`runRejoinRebuild` in `plugin/plumbing/sync-control.ts`, storing `lastRejoinBackup` on
+`HeadlessHost`).
 
 - **State directory:** `new HeadlessHost(twinDir, stateDir)` accepts `stateDir` and defaults to
   `defaultStateDir()` (`$XDG_STATE_HOME/geode` or `$HOME/.local/state/geode`). Initialization
@@ -61,9 +62,9 @@ UI-only members (`statusBar`, `settingTab`, `activity`) are `null`; `setSyncingP
   `recent-log.jsonl`) routes through `pluginDataPath` / `DiskVault.statePath`; `stateDir` mode
   `0700` blocks outside access.
 - **Exclusive lock:** the constructor opens `daemon.lock` and calls `Deno.FsFile.tryLockSync(true)`.
-  If `false`, it closes the handle and throws so two hosts never share a `stateDir`. The OS
-  releases the lock if the process exits or is killed; `shutdown()` closes the handle without
-  unlinking `daemon.lock`.
+  If `false`, it closes the handle and throws `(stop geode sync --watch first)` so two hosts never
+  share a `stateDir`. The OS releases the lock if the process exits or is killed; `shutdown()`
+  closes the handle without unlinking `daemon.lock`.
 - **Unattended unlock:** `unlock(passphrasePath?)` tries `tryCachedKeys` first. On cache miss or
   expiry, if `passphrasePath` is given, it reads the passphrase file (trimming one trailing
   newline) and calls `unlockVault`. On an unconfigured host (`salt === ""`), `unlock()` leaves
@@ -96,7 +97,7 @@ It applies no scope filter: the reconciler already filters paths via `isSyncable
   and awaiting the watch loop and any in-flight scan; once stopped, the scan completion path never
   starts `pendingRerun`.
 
-## CLI commands (`cli/main.ts`, `cli/commands.ts`, `cli/inspect.ts`)
+## CLI commands (`cli/main.ts`, `cli/commands.ts`, `cli/runtime.ts`, `cli/sync-commands.ts`, `cli/control-commands.ts`, `cli/inspect.ts`)
 
 Run via `deno task geode <command> [options]`. Global flags: `--state-dir <dir>` (precedence:
 `--state-dir` > `GEODE_STATE_DIR` > `defaultStateDir()`), `--twin <dir>` (precedence: `--twin` >
@@ -113,19 +114,31 @@ Secrets never go on argv: `--passphrase` and `--admin-token` fail with exit `64`
 | `leave` | Prints `not joined` (`0`) if unconfigured; else `leaveVault` (keeps twin files) | `0` ok, `64` bad args, `1` error |
 | `sync` | Waits for `onReconcilerStarted`, runs `await syncManager.reconcileNow()`, checks `getDroppedCount()` / `getPendingOps()` + live (else waits for next `onClean`), or `--timeout <sec>` (default `120`) | `0` clean, `64` bad args, `78` unconfigured/locked/hold/rekey-elsewhere/blocked/paused/resyncStop, `1` error/rekey-in-progress/timeout |
 | `sync --watch` | Daemon mode: WebSocket replication + `createWatcher` doorbell (logs `"watch started"`) until `SIGINT`/`SIGTERM`/`AbortSignal`, stop hook, or watcher `onError` | `0` signal/abort, `64` bad args, `78` stop condition, `1` error / watcher failure |
+| `pause` | Calls `pauseSync` (`plugin/plumbing/sync-control.ts`), persists `pauseAt`, prints `Sync paused` or `Already paused` | `0` ok/idempotent, `64` bad args, `78` unconfigured, `1` daemon running / error |
+| `resume` | If `rejoinIncomplete`, unlocks and finishes `beginRejoinRebuild` once; else calls `resumeSync` offline without secret and prints remaining hold/resync hints | `0` ok/idempotent, `64` bad args, `78` unconfigured / locked on rejoin, `1` daemon running / rejoin failure |
+| `resync` | Unlocks; finishes `beginRejoinRebuild` once if `rejoinIncomplete`, else runs `runResyncFromScratch` (`plugin/plumbing/sync-control.ts`), clearing `resyncStop` and preserving user `pauseAt` | `0` ok, `64` bad args, `78` unconfigured/locked/blocked/rekey-elsewhere/held+paused (`MASS_DELETE_NEEDS_RESUME`), `1` daemon running / rebuild failure |
 | `status` | Lock-free read-only probe in `cli/inspect.ts` (`daemon.lock` opened without `create`, `settings.json`, `key-cache.json`, `local-files.json`, `sync-cursor.json`, `countConflictFiles`) | `0` ok, `64` bad args, `1` corrupt JSON / I/O error |
 | `holds` | Lock-free read of `massDeleteHold` from `settings.json` (`cli/inspect.ts`) | `0` ok, `64` bad args, `1` error |
 | `holds resolve` | `--restore-all`, `--delete-all`, or repeatable `--delete <path>` via `SyncManager.resolveMassDeleteHold` | `0` ok, `64` bad args/path, `78` unconfigured/locked/paused, `1` error |
 
 - **Exit codes:** `0` success/signal, `1` transient/runtime error (network, timeout, dropped commit,
-  re-key in progress, reconcile/watcher failure), `64` invalid usage (`EX_USAGE`), `78` operator
+  re-key in progress, reconcile/watcher failure, or `daemon.lock` held), `64` invalid usage (`EX_USAGE`), `78` operator
   action needed (`EX_CONFIG`: unconfigured, locked without secret, mass-delete hold, remote re-key,
   blocked version, `resyncStop`, or `pauseAt > 0`).
-- **Log observation in `geode sync`:** `cli/commands.ts` subscribes to `subscribeLog`
+- **Daemon-lock policy:** all state-mutating commands (`join`, `unlock`, `leave`, `sync`, `pause`,
+  `resume`, `resync`, `holds resolve`) acquire `daemon.lock` via `withHost` (`cli/runtime.ts`); if
+  `geode sync --watch` holds the lock, they fail with exit `1` (`stop geode sync --watch first`).
+  Stopping `sync --watch` before `pause` prevents `systemd` restart loops via
+  `RestartPreventExitStatus=78`.
+- **Retry semantics:** there is no `geode retry` command (`CommitQueue.droppedOps` and
+  `Transport.retryNow()` are in-memory only). To retry after a transient failure or dropped commit,
+  rerun `geode sync` (one-shot scan with a fresh retry budget) or restart `geode sync --watch`.
+- **Log observation in `geode sync`:** `cli/sync-commands.ts` subscribes to `subscribeLog`
   (`plugin/plumbing/log.ts`) and aborts with `1` on `"reconcile failed"` or
   `"commit dropped after retry limit"` instead of waiting for `--timeout`; after `reconcileNow()`
   and on `--timeout`, it checks `syncManager.getDroppedCount()` (catching `CommitFileVanished` drops
-  that do not emit the retry-limit log).
+  that do not emit the retry-limit log). `preStartStopReason` directs operators to `geode resync` on
+  `resyncStop` and `geode resume` on `pauseAt > 0`.
 - **`status` snapshot caveat:** `status` never takes `daemon.lock` and never creates `stateDir` or
   `daemon.lock` on an unconfigured host (omitting vault fields when unconfigured, and printing
   `paused`, `resync_stop`, and `rejoin_incomplete` only when set). When the daemon is running,

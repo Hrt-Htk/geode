@@ -709,7 +709,7 @@ state: synced with last-sync age, syncing progress, pending count, offline with 
 conflicts. Clicking it opens the status menu (`status-menu.ts`).
 
 **Resync surfaces** (`ui/resync-status.ts` for the state and every string, `ui/resync-run.ts` for the
-notice and the two entry points that own it): a resync owns the status while it runs, whichever way it
+notice and the two entry points that wrap `plumbing/sync-control.ts` with `ResyncProgress`): a resync owns the status while it runs, whichever way it
 started. One state (`running` with progress, or `failed` with a reason and whether it left a session
 behind) feeds the single notice that updates in place (at most four renders a second, the last count
 always), the status bar tooltip and spinner, the settings sync-status row (blue, then orange), and the
@@ -803,11 +803,12 @@ retention floor (#677, `../ops/trash-soft-delete.md` §5).
 
 | Path | Responsibility |
 | --- | --- |
-| `main.ts` | Plugin class: settings, commands, status bar, delegations to `vault-lock.ts` / `session.ts` |
+| `main.ts` | Plugin class: settings, commands, status bar, delegations to `vault-lock.ts` / `sync-control.ts` / `session.ts` |
 | `session.ts` | unlocked-session wiring: state, transport, sync manager, event handler, status reporting, and `SyncSessionHost` hooks (`onReconcilerStarted`, `onSyncCycleClean`, stop signals) |
 | `plumbing/settings-types.ts` | `PluginSettings`, defaults, new-vault params, `isSyncable`, category mapping |
 | `plumbing/state.ts`, `state-persistence.ts` | in-memory rows + cursor, JSON persistence, throttle |
 | `plumbing/vault-lock.ts`, `key-cache.ts` | unlock/lock/leave, key cache |
+| `plumbing/sync-control.ts` | shared obsidian-free sync control (`pauseSync`, `resumeSync`, `runResyncFromScratch`, `runRejoinRebuild`) used by plugin and CLI |
 | `plumbing/log.ts`, `commands.ts`, `atomic-write.ts`, `bytes.ts`, `errors.ts` | log ring buffer and 10-min JSONL persistence, palette commands, file helpers |
 | `plumbing/http-platform.ts`, `scheme.ts`, `server-address.ts`, `server-host.ts` (`ui/`) | transport selection, URL schemes/host handling |
 | `plumbing/window.ts` | `windowGlobal`: the renderer's window for timers and the default transport (popout windows need it; Deno tests only have `self`) |

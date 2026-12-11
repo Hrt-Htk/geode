@@ -17,6 +17,9 @@ Commands:
   unlock          Unlock the local state with passphrase or key cache
   leave           Revoke this twin and clear local state (keeps twin files)
   sync            Run one sync pass (or --watch for daemon mode)
+  pause           Pause sync until resumed
+  resume          Resume paused sync ([--passphrase-file] if completing rejoin)
+  resync          Rebuild local sync state from server heads ([--passphrase-file])
   status          Show local sync status without taking daemon.lock
   holds           List active mass-delete hold
   holds resolve   Resolve a hold (--restore-all | --delete-all | --delete <path>)
@@ -54,6 +57,9 @@ const ALLOWED_FLAGS: Record<CliCommand["kind"], Set<string>> = {
   unlock: new Set([...GLOBAL_FLAGS, "passphrase-file"]),
   leave: new Set(GLOBAL_FLAGS),
   sync: new Set([...GLOBAL_FLAGS, "watch", "timeout", "passphrase-file"]),
+  pause: new Set(GLOBAL_FLAGS),
+  resume: new Set([...GLOBAL_FLAGS, "passphrase-file"]),
+  resync: new Set([...GLOBAL_FLAGS, "passphrase-file"]),
   status: new Set(GLOBAL_FLAGS),
   holds: new Set(GLOBAL_FLAGS),
   "holds-resolve": new Set([
@@ -81,7 +87,8 @@ function resolveCommandKind(pos: string[]): { kind: CliCommand["kind"]; rest: st
   if (pos[0] === "holds") return { kind: "holds", rest: pos.slice(1) };
   if (
     pos[0] === "join" || pos[0] === "unlock" || pos[0] === "leave" ||
-    pos[0] === "sync" || pos[0] === "status"
+    pos[0] === "sync" || pos[0] === "pause" || pos[0] === "resume" ||
+    pos[0] === "resync" || pos[0] === "status"
   ) {
     return { kind: pos[0], rest: pos.slice(1) };
   }
@@ -177,12 +184,12 @@ function buildCommand(
       },
     };
   }
-  if (kind === "unlock") {
+  if (kind === "unlock" || kind === "resume" || kind === "resync") {
     return {
       ok: true,
       help: false,
       command: {
-        kind: "unlock",
+        kind,
         ...base,
         passphraseFile: parsed["passphrase-file"] as string | undefined,
       },

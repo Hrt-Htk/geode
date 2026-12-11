@@ -28,6 +28,7 @@ type CliChild = ChildProcessByStdio<null, Readable, Readable>;
 
 export type TwinInstance = {
   twinDir: string;
+  stateDir: string;
   passphraseFile: string;
   logMark: () => number;
   waitForScanAfterApply: (
@@ -245,6 +246,7 @@ export async function launchTwin(opts: {
 
     return {
       twinDir,
+      stateDir,
       passphraseFile,
       logMark: () => stderrLog.length,
       waitForScanAfterApply: async (sinceIndex, applyMsg, timeoutMs = 30_000) => {
