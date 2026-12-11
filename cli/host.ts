@@ -1,5 +1,11 @@
 import type { VaultKeys } from "../core/crypto.ts";
-import { formatError, log } from "../plugin/plumbing/log.ts";
+import {
+  formatError,
+  log,
+  RECENT_LOG_FILE,
+  startLogPersistence,
+  stopLogPersistence,
+} from "../plugin/plumbing/log.ts";
 import { DEFAULT_SETTINGS, type PluginSettings } from "../plugin/plumbing/settings-types.ts";
 import type { StateDB } from "../plugin/plumbing/state.ts";
 import {
@@ -14,11 +20,14 @@ import {
   awaitStateWrites,
   type SessionStartOptions,
   type SyncSessionHost,
+  writeActivityFile,
+  writePluginDataFile,
 } from "../plugin/session.ts";
+import { ActivityRecorder } from "../plugin/sync/activity-log.ts";
 import type { VaultEventHandler } from "../plugin/sync/events.ts";
 import { detectRejoin as detectRejoinState } from "../plugin/sync/join-plan.ts";
 import type { MassDeleteHold } from "../plugin/sync/mass-delete-hold.ts";
-import { runRejoinRebuild } from "../plugin/plumbing/sync-control.ts";
+import { runRejoinRebuild, type SyncControlHost } from "../plugin/plumbing/sync-control.ts";
 import { rejoinAction } from "../plugin/sync/rebuild-flow.ts";
 import type { RejoinBackup } from "../plugin/sync/rejoin.ts";
 import type { RekeyCursor } from "../plugin/sync/rekey-run.ts";
@@ -30,7 +39,10 @@ import pkg from "../package.json" with { type: "json" };
 import { DiskVault } from "./disk-vault.ts";
 
 const KEY_CACHE_KEY = "key-cache";
+export const STATUS_FILE = "status.json";
+const noop = () => {};
 
+export type LiveStatusSnapshot = { state: string; pending: number; dropped: number };
 export type HeadlessStopReason = "mass-delete-hold" | "rekey-elsewhere" | "blocked";
 
 export interface HeadlessHostEvents {
@@ -44,14 +56,18 @@ export function defaultStateDir(): string {
   return `${base.replace(/\/+$/, "")}/geode`;
 }
 
-export function loadSettings(path: string): PluginSettings {
-  let raw: string;
+export function readOptionalTextSync(path: string): string | null {
   try {
-    raw = Deno.readTextFileSync(path);
+    return Deno.readTextFileSync(path);
   } catch (error) {
-    if (error instanceof Deno.errors.NotFound) return { ...DEFAULT_SETTINGS };
+    if (error instanceof Deno.errors.NotFound) return null;
     throw error;
   }
+}
+
+export function loadSettings(path: string): PluginSettings {
+  const raw = readOptionalTextSync(path);
+  if (raw === null) return { ...DEFAULT_SETTINGS };
   const parsed = JSON.parse(raw) as unknown;
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     throw new Error(`invalid settings JSON in ${path}`);
@@ -63,9 +79,9 @@ export class HeadlessHost implements SyncSessionHost, VaultLockHost {
   readonly stateDir: string;
   readonly manifest = { version: pkg.version };
   readonly isMobile = false;
-  readonly statusBar = null;
+  readonly statusBar: NonNullable<SyncControlHost["statusBar"]>;
   readonly settingTab = null;
-  readonly activity = null;
+  readonly activity: ActivityRecorder;
   readonly app: {
     vault: DiskVault;
     workspace: { onLayoutReady(cb: () => void): void };
@@ -97,6 +113,10 @@ export class HeadlessHost implements SyncSessionHost, VaultLockHost {
   private lockFile: Deno.FsFile | null = null;
   private readonly settingsPath: string;
   private readonly keyCachePath: string;
+  private readonly status: LiveStatusSnapshot = { state: "disconnected", pending: 0, dropped: 0 };
+  private statusInFlight = false;
+  private statusDirty = false;
+  private readonly logReady: Promise<void>;
 
   constructor(
     twinDir: string,
@@ -129,6 +149,28 @@ export class HeadlessHost implements SyncSessionHost, VaultLockHost {
         saveLocalStorage: (key, value) => this.saveLocalStorage(key, value),
         loadLocalStorage: (key) => this.loadLocalStorage(key),
       };
+      this.activity = new ActivityRecorder({
+        now: () => Date.now(),
+        deviceName: () => this.pluginSettings.deviceName,
+        myDeviceId: () => this.pluginSettings.deviceId,
+        persist: (json) => writeActivityFile(this, json),
+      });
+      this.activity.load(readOptionalTextSync(`${dir}/activity-log.json`));
+      this.statusBar = this.makeStatusBar();
+      const recentLogPath = `${dir}/${RECENT_LOG_FILE}`;
+      this.logReady = startLogPersistence({
+        version: this.manifest.version,
+        read: () => {
+          try {
+            return Promise.resolve(Deno.readFileSync(recentLogPath));
+          } catch (error) {
+            return error instanceof Deno.errors.NotFound
+              ? Promise.resolve(null)
+              : Promise.reject(error);
+          }
+        },
+        write: (bytes) => writePluginDataFile(this, RECENT_LOG_FILE, bytes),
+      });
     } catch (error) {
       this.lockFile = null;
       lock.close();
@@ -268,6 +310,7 @@ export class HeadlessHost implements SyncSessionHost, VaultLockHost {
 
   private async runShutdown(): Promise<void> {
     this.shuttingDown = true;
+    this.statusDirty = false;
     const lock = this.lockFile;
     this.lockFile = null;
     try {
@@ -280,33 +323,90 @@ export class HeadlessHost implements SyncSessionHost, VaultLockHost {
       }
       this.isUnlocked = false;
       disposeRuntime(this, { clearKeys: true, updateStatus: false });
+      if (this.activity.entries.size > 0) this.activity.flush();
+      await this.logReady;
+      await stopLogPersistence();
       await this.saveChain;
       await awaitStateWrites();
+      removeOptionalSync(`${this.stateDir}/${STATUS_FILE}`);
     } finally {
       lock?.close();
     }
   }
 
+  private makeStatusBar(): NonNullable<SyncControlHost["statusBar"]> {
+    return {
+      updateDirty: noop,
+      clearSyncingProgress: noop,
+      updateLastSync: noop,
+      updateLastAck: noop,
+      updateSyncingProgress: noop,
+      updateRetries: noop,
+      updateConflicts: noop,
+      setMassDeleteHold: noop,
+      updateReconnectDelay: noop,
+      clearOffline: noop,
+      setVersionStatus: noop,
+      setStoppedResync: noop,
+      setPausedAt: noop,
+      updateState: (state) => {
+        if (this.status.state !== state) {
+          this.status.state = state;
+          this.flushStatus();
+        }
+      },
+      updatePending: (pending) => {
+        if (this.status.pending !== pending) {
+          this.status.pending = pending;
+          this.flushStatus();
+        }
+      },
+      updateDropped: (dropped) => {
+        if (this.status.dropped !== dropped) {
+          this.status.dropped = dropped;
+          this.flushStatus();
+        }
+      },
+    };
+  }
+
+  private flushStatus(): void {
+    if (this.shuttingDown) return;
+    if (this.statusInFlight) {
+      this.statusDirty = true;
+      return;
+    }
+    this.statusInFlight = true;
+    const bytes = new TextEncoder().encode(JSON.stringify(this.status));
+    void writePluginDataFile(this, STATUS_FILE, bytes)
+      .catch(() => {})
+      .finally(() => {
+        this.statusInFlight = false;
+        if (this.statusDirty && !this.shuttingDown) {
+          this.statusDirty = false;
+          this.flushStatus();
+        }
+      });
+  }
+
   private saveLocalStorage(key: string, value: unknown): void {
     if (key !== KEY_CACHE_KEY) return;
     if (value === null) {
-      try {
-        Deno.removeSync(this.keyCachePath);
-      } catch (error) {
-        if (!(error instanceof Deno.errors.NotFound)) throw error;
-      }
+      removeOptionalSync(this.keyCachePath);
       return;
     }
     Deno.writeTextFileSync(this.keyCachePath, String(value), { mode: 0o600 });
   }
 
   private loadLocalStorage(key: string): string | null {
-    if (key !== KEY_CACHE_KEY) return null;
-    try {
-      return Deno.readTextFileSync(this.keyCachePath);
-    } catch (error) {
-      if (error instanceof Deno.errors.NotFound) return null;
-      throw error;
-    }
+    return key === KEY_CACHE_KEY ? readOptionalTextSync(this.keyCachePath) : null;
+  }
+}
+
+function removeOptionalSync(path: string): void {
+  try {
+    Deno.removeSync(path);
+  } catch (error) {
+    if (!(error instanceof Deno.errors.NotFound)) throw error;
   }
 }

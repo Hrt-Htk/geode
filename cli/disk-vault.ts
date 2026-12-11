@@ -12,6 +12,33 @@ type TwinAdapter = {
   list(dir: string): Promise<{ files: string[]; folders: string[] }>;
 };
 
+export function listTwinFilesSync(
+  twinDir: string,
+  configDir = ".obsidian",
+): Array<{ path: string }> {
+  const out: Array<{ path: string }> = [];
+  const walk = (absDir: string, prefix: string): void => {
+    let entries: Iterable<Deno.DirEntry>;
+    try {
+      entries = Deno.readDirSync(absDir);
+    } catch (error) {
+      if (isMissing(error)) return;
+      throw error;
+    }
+    for (const entry of entries) {
+      if (entry.isSymlink) continue;
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory) {
+        if (rel !== configDir) walk(`${absDir}/${entry.name}`, rel);
+      } else if (entry.isFile) {
+        out.push({ path: rel });
+      }
+    }
+  };
+  walk(twinDir, "");
+  return out;
+}
+
 export class DiskVault implements Vault {
   readonly configDir = ".obsidian";
   private readonly twinRoot: string;
@@ -34,7 +61,7 @@ export class DiskVault implements Vault {
   };
 
   getAllLoadedFiles(): Array<{ path: string }> {
-    return [];
+    return listTwinFilesSync(this.twinDir, this.configDir);
   }
 
   on(_name: string, _callback: (...args: unknown[]) => void): void {}

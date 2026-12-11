@@ -15,11 +15,13 @@ size tripwire as `core/` and `plugin/`: at most **500 code lines per file** (rev
 `twinDir` (the synced folder) and a `stateDir` (sync state, secrets: never inside the twin).
 
 - **Adapter surface:** `readBinary`, `writeBinary`, `remove`, `rename`, `exists`, `stat`,
-  `list`, `getAllLoadedFiles()` returning `[]`, `readonly configDir = ".obsidian"`, and no-op
-  `on`/`off` event methods so `DiskVault` serves directly as `app.vault` without a wrapper. No
-  Obsidian-side write members (`createBinary`, `modifyBinary`, `delete`, `getAbstractFileByPath`):
+  `list`, `getAllLoadedFiles()` (via exported `listTwinFilesSync`, skipping symlinks and
+  `configDir` while returning `[]` if `twinDir` is absent), `readonly configDir = ".obsidian"`, and
+  no-op `on`/`off` event methods so `DiskVault` serves directly as `app.vault` without a wrapper.
+  No Obsidian-side write members (`createBinary`, `modifyBinary`, `delete`, `getAbstractFileByPath`):
   writes and removes stay on the single `adapter` path. `adapter.list` powers file enumeration
-  through `plugin/sync/enumerate-disk.ts`; there is no in-memory file list.
+  through `plugin/sync/enumerate-disk.ts`; `listTwinFilesSync` avoids loading a full file cache
+  while keeping `ConflictHandler.getConflictCount` and `geode status` conflict counts accurate.
 - **State routing:** `statePath(name)` returns the `"\x00"`-prefixed path the adapter routes to
   `stateDir`. The control-char prefix can never be a legal vault path (`UNPORTABLE_NAME` in
   `plugin/plumbing/settings-types.ts` rejects it), so state files never land in the twin.
@@ -40,12 +42,17 @@ size tripwire as `core/` and `plugin/`: at most **500 code lines per file** (rev
 
 `HeadlessHost` implements `SyncSessionHost` (`plugin/session.ts`), `VaultLockHost`
 (`plugin/plumbing/vault-lock.ts`), and `FlowHost` (`plugin/sync/flows.ts`) without Obsidian.
-UI-only members (`statusBar`, `settingTab`, `activity`) are `null`; `setSyncingProgress` and
-`onServerVersion` no-op; `onBlocked`, `onMassDeleteHold`, and `notify` log through
-`plugin/plumbing/log.ts`; `isMobile` is `false`; and `manifest.version` comes from `package.json`.
-`restartUnlockedSession` routes incomplete rejoins through `beginRejoinRebuild`
-(`runRejoinRebuild` in `plugin/plumbing/sync-control.ts`, storing `lastRejoinBackup` on
-`HeadlessHost`).
+`settingTab` is `null`; `activity` is a real `ActivityRecorder` (`plugin/sync/activity-log.ts`)
+loaded from `${stateDir}/activity-log.json` and flushed via `writeActivityFile`; `statusBar`
+satisfies `SyncSessionHost["statusBar"]`, `VaultLockHost["statusBar"]`, and
+`SyncControlHost["statusBar"]`, persisting minimal live status (`{ state, pending, dropped }`) to
+`${stateDir}/status.json` via `writePluginDataFile` coalesced across updates (`updateState`,
+`updatePending`, `updateDropped`); `startLogPersistence` (`plugin/plumbing/log.ts`) wires
+`${stateDir}/recent-log.jsonl` at construction; `setSyncingProgress` and `onServerVersion` no-op;
+`onBlocked`, `onMassDeleteHold`, and `notify` log through `plugin/plumbing/log.ts`; `isMobile` is
+`false`; and `manifest.version` comes from `package.json`. `restartUnlockedSession` routes incomplete
+rejoins through `beginRejoinRebuild` (`runRejoinRebuild` in `plugin/plumbing/sync-control.ts`,
+storing `lastRejoinBackup` on `HeadlessHost`).
 
 - **State directory:** `new HeadlessHost(twinDir, stateDir)` accepts `stateDir` and defaults to
   `defaultStateDir()` (`$XDG_STATE_HOME/geode` or `$HOME/.local/state/geode`). Initialization
@@ -58,9 +65,9 @@ UI-only members (`statusBar`, `settingTab`, `activity`) are `null`; `setSyncingP
     rename.
   - `key-cache.json`: local-storage shim for `"key-cache"` (`0600` on write; `null` unlinks it,
     ignoring `NotFound`).
-  Engine-written state (`local-files.json`, `sync-cursor.json`, `rekey-cursor.json`,
-  `recent-log.jsonl`) routes through `pluginDataPath` / `DiskVault.statePath`; `stateDir` mode
-  `0700` blocks outside access.
+  Engine- and host-persisted state (`local-files.json`, `sync-cursor.json`, `rekey-cursor.json`,
+  `activity-log.json`, `recent-log.jsonl`, and transient `status.json`) routes through
+  `pluginDataPath` / `DiskVault.statePath`; `stateDir` mode `0700` blocks outside access.
 - **Exclusive lock:** the constructor opens `daemon.lock` and calls `Deno.FsFile.tryLockSync(true)`.
   If `false`, it closes the handle and throws `(stop geode sync --watch first)` so two hosts never
   share a `stateDir`. The OS releases the lock if the process exits or is killed; `shutdown()`
@@ -75,10 +82,12 @@ UI-only members (`statusBar`, `settingTab`, `activity`) are `null`; `setSyncingP
 - **Shutdown contract:** `HeadlessHost` does not own signal handlers, process exit, or the
   watcher; the CLI entrypoint owns process lifecycle and calls `await host.shutdown()` after
   stopping the watcher. `shutdown()` is memoized (concurrent calls await the same promise) and
-  runs in order: mark `shuttingDown` so later restarts no-op, await any in-flight restart (logging
-  errors), set `isUnlocked = false`, call `disposeRuntime(this, { clearKeys: true, updateStatus: false })`,
-  await any queued `saveSettings()` writes and `awaitStateWrites()`, and close `daemon.lock` in
-  `finally`.
+  runs in order: mark `shuttingDown` and clear pending status writes so later restarts and updates
+  no-op, await any in-flight restart (logging errors), set `isUnlocked = false`, call
+  `disposeRuntime(this, { clearKeys: true, updateStatus: false })`, flush `activity` if
+  `entries.size > 0`, await `logReady` and `await stopLogPersistence()`, await any queued
+  `saveSettings()` writes and `awaitStateWrites()`, unlink `status.json` if present, and close
+  `daemon.lock` in `finally`.
 
 ## Watcher (`cli/watcher.ts`)
 
@@ -117,7 +126,9 @@ Secrets never go on argv: `--passphrase` and `--admin-token` fail with exit `64`
 | `pause` | Calls `pauseSync` (`plugin/plumbing/sync-control.ts`), persists `pauseAt`, prints `Sync paused` or `Already paused` | `0` ok/idempotent, `64` bad args, `78` unconfigured, `1` daemon running / error |
 | `resume` | If `rejoinIncomplete`, unlocks and finishes `beginRejoinRebuild` once; else calls `resumeSync` offline without secret and prints remaining hold/resync hints | `0` ok/idempotent, `64` bad args, `78` unconfigured / locked on rejoin, `1` daemon running / rejoin failure |
 | `resync` | Unlocks and awaits the session handshake when unlocked into a live session (when `resyncStop` or `pauseAt > 0` is set, no WS session starts, matching the plugin); finishes `beginRejoinRebuild` once if `rejoinIncomplete`, else runs `runResyncFromScratch` (`plugin/plumbing/sync-control.ts`), clearing `resyncStop` and preserving user `pauseAt` | `0` ok, `64` bad args, `78` unconfigured/locked/blocked/rekey-elsewhere/held+paused (`MASS_DELETE_NEEDS_RESUME`), `1` daemon running / rebuild failure |
-| `status` | Lock-free read-only probe in `cli/inspect.ts` (`daemon.lock` opened without `create`, `settings.json`, `key-cache.json`, `local-files.json`, `sync-cursor.json`, `countConflictFiles`) | `0` ok, `64` bad args, `1` corrupt JSON / I/O error |
+| `status` | Lock-free read-only probe in `cli/inspect.ts` (`daemon.lock` opened without `create`, `settings.json`, `key-cache.json`, `local-files.json`, `sync-cursor.json`, live `status.json` `{ state, pending, dropped }` when running, `countConflictFiles` over tracked rows, best-effort `fetchServerVersion` + `getServerStorage` printing `unavailable` on timeout/failure) | `0` ok, `64` bad args, `1` corrupt JSON / I/O error |
+| `activity` | Lock-free read of `activity-log.json` (`parseActivity`, `buildRows`) with best-effort live `deviceNameMap` lookup; global flags only | `0` ok, `64` bad args, `1` corrupt JSON / I/O error |
+| `logs` | Lock-free read of `recent-log.jsonl` (`parseLogJsonl`) formatted via `formatLogExport` (Copy-logs format); global flags only | `0` ok, `64` bad args, `1` I/O error |
 | `holds` | Lock-free read of `massDeleteHold` from `settings.json` (`cli/inspect.ts`) | `0` ok, `64` bad args, `1` error |
 | `holds resolve` | `--restore-all`, `--delete-all`, or repeatable `--delete <path>` via `SyncManager.resolveMassDeleteHold` | `0` ok, `64` bad args/path, `78` unconfigured/locked/paused, `1` error |
 
@@ -141,9 +152,13 @@ Secrets never go on argv: `--passphrase` and `--admin-token` fail with exit `64`
   `resyncStop` and `geode resume` on `pauseAt > 0`.
 - **`status` snapshot caveat:** `status` never takes `daemon.lock` and never creates `stateDir` or
   `daemon.lock` on an unconfigured host (omitting vault fields when unconfigured, and printing
-  `paused`, `resync_stop`, and `rejoin_incomplete` only when set). When the daemon is running,
-  `tracked_files` and `conflicts` come from the last flushed `local-files.json` snapshot
-  (`plugin/plumbing/state-persistence.ts` throttles row writes).
+  `paused`, `resync_stop`, `rejoin_incomplete`, and `version_hint` only when set). Live `state`,
+  `pending`, and `dropped` come from `status.json` when `daemon.lock` is held and are ignored when
+  stopped (or if `status.json` is missing/corrupt). `conflicts` and `tracked_files` come from the
+  tracked rows in `local-files.json` (never a walk of `--twin`, which defaults to the current folder)
+  (`plugin/plumbing/state-persistence.ts` throttles row writes). Server version and storage queries
+  time out after 2.5 s and report `unavailable` without failing `status`; `status` and `activity`
+  then exit at once (`Deno.exit`), so an unanswered request cannot keep the process alive.
 - **`.git` inside the twin:** `isSyncable` (`plugin/plumbing/settings-types.ts`) does not exclude
   `.git/`. Do not initialize a git repository inside `twinDir` unless `.git/` is in
   `excludedFolders` or `GIT_DIR` lives outside `twinDir`.
@@ -183,5 +198,5 @@ client version, or missing configuration). Transient failures and `watcher faile
 | Docs drift | this file's `covers: [cli/*.ts]` |
 
 Tests: `test/unit/cli/disk-vault.test.ts`, `test/unit/cli/headless-host.test.ts`,
-`test/unit/cli/watcher-doorbell.test.ts`, `test/unit/cli/cli-args.test.ts`, and
-`test/unit/cli/cli-commands.test.ts`.
+`test/unit/cli/watcher-doorbell.test.ts`, `test/unit/cli/cli-args.test.ts`,
+`test/unit/cli/cli-commands.test.ts`, and `test/e2e/scenarios/twin-*.twin.spec.ts`.

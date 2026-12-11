@@ -227,3 +227,38 @@ Deno.test("cli-args - parses pause, resume, resync and rejects retry or invalid 
     if (!res.ok) assertEquals(res.exitCode, 64);
   }
 });
+
+Deno.test("cli-args - parses activity and logs with global flags only and rejects extra flags/args with 64", () => {
+  const activity = parseCliArgs(
+    ["activity", "--state-dir", "/tmp/s", "--twin", "/tmp/t"],
+    makeEnv(),
+  );
+  assertEquals(activity, {
+    ok: true,
+    help: false,
+    command: { kind: "activity", stateDir: "/tmp/s", twinDir: "/tmp/t", verbose: false },
+  });
+
+  const logs = parseCliArgs(["logs", "--verbose"], makeEnv());
+  assertEquals(logs, {
+    ok: true,
+    help: false,
+    command: { kind: "logs", stateDir: defaultStateDir(), twinDir: ".", verbose: true },
+  });
+
+  for (
+    const argv of [
+      ["activity", "--filter", "conflict"],
+      ["activity", "--query", "foo"],
+      ["activity", "--limit", "10"],
+      ["activity", "extra"],
+      ["logs", "--level", "warn"],
+      ["logs", "--limit", "10"],
+      ["logs", "extra"],
+    ]
+  ) {
+    const res = parseCliArgs(argv, makeEnv());
+    assertEquals(res.ok, false, `expected failure for ${JSON.stringify(argv)}`);
+    if (!res.ok) assertEquals(res.exitCode, 64);
+  }
+});

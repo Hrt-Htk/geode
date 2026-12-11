@@ -214,7 +214,7 @@ export default class GeodePlugin extends Plugin {
     this.unloaded = true;
     this.passphraseModal?.close();
     this.passphraseModal = null;
-    stopLogPersistence();
+    void stopLogPersistence();
     this.activity?.flush();
     this.releases?.dispose();
     this.updater.dispose();

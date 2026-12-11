@@ -2,13 +2,15 @@
 
 import { assert, assertEquals, assertRejects } from "@std/assert";
 import { type CliIo, runCliCommand } from "../../../cli/commands.ts";
-import { HeadlessHost, type HeadlessStopReason } from "../../../cli/host.ts";
+import { HeadlessHost, type HeadlessStopReason, STATUS_FILE } from "../../../cli/host.ts";
 import { runHolds, runStatus } from "../../../cli/inspect.ts";
 import { createWatcher } from "../../../cli/watcher.ts";
 import { deriveKeys, makeVerifier } from "../../../core/crypto.ts";
 import { b64encode } from "../../../core/protocol.ts";
-import { log, subscribeLog } from "../../../plugin/plumbing/log.ts";
+import { clearLog, log, RECENT_LOG_FILE, subscribeLog } from "../../../plugin/plumbing/log.ts";
 import { DEFAULT_SETTINGS, type PluginSettings } from "../../../plugin/plumbing/settings-types.ts";
+import { serializeActivity } from "../../../plugin/sync/activity-log.ts";
+import pkg from "../../../package.json" with { type: "json" };
 import { serveOnPortZero } from "../../helpers/port.ts";
 
 const TEST_KDF = { ops: 1, mem: 8192 };
@@ -174,7 +176,7 @@ Deno.test("cli-commands - status on unconfigured dir creates nothing and omits v
   const d = await makeDirs();
   try {
     const { io, out } = makeIo();
-    const code = await runStatus(d.stateDir, io);
+    const code = await runStatus({ stateDir: d.stateDir, twinDir: d.twinDir }, io);
     assertEquals(code, 0);
     await assertRejects(() => Deno.stat(d.stateDir), Deno.errors.NotFound);
     const text = out.join("");
@@ -197,6 +199,8 @@ Deno.test("cli-commands - status and holds read persisted state while HeadlessHo
         detectedAt: 1_700_000_000_000,
       },
     });
+    await Deno.writeTextFile(`${d.twinDir}/a.md`, "a");
+    await Deno.writeTextFile(`${d.twinDir}/a (conflict Dev 2026-01-01 120000).md`, "conflict");
     await Deno.writeTextFile(
       `${d.stateDir}/local-files.json`,
       JSON.stringify([
@@ -212,15 +216,24 @@ Deno.test("cli-commands - status and holds read persisted state while HeadlessHo
 
     const host = new HeadlessHost(d.twinDir, d.stateDir);
     try {
+      await Deno.writeTextFile(
+        `${d.stateDir}/${STATUS_FILE}`,
+        JSON.stringify({ state: "live", pending: 3, dropped: 1 }),
+      );
       const statusIo = makeIo();
-      const statusCode = await runStatus(d.stateDir, statusIo.io);
+      const statusCode = await runStatus({ stateDir: d.stateDir, twinDir: d.twinDir }, statusIo.io);
       assertEquals(statusCode, 0);
       const statusOut = statusIo.out.join("");
       assert(statusOut.includes("configured: true"));
       assert(statusOut.includes("daemon: running"));
+      assert(statusOut.includes("state: live"));
+      assert(statusOut.includes("pending: 3"));
+      assert(statusOut.includes("dropped: 1"));
       assert(statusOut.includes("cursor_seq: 42"));
       assert(statusOut.includes("tracked_files: 2"));
       assert(statusOut.includes("conflicts: 1"));
+      assert(statusOut.includes("server_version: unavailable"));
+      assert(statusOut.includes("unavailable"));
       assert(statusOut.includes("mass_delete_hold: 2 missing of 5 tracked"));
       assert(!statusOut.includes("paused:"));
       assert(!statusOut.includes("resync_stop:"));
@@ -1342,6 +1355,176 @@ Deno.test("cli-commands - resume and resync exit 1 on failed rejoin, keep pauseA
   } finally {
     globalThis.WebSocket = realWebSocket;
     await shutdown();
+    d.cleanup();
+  }
+});
+
+Deno.test("cli-commands - status fetches live server_version + storage, ignores stale status.json when stopped, and counts tracked conflicts", async () => {
+  const d = await makeDirs();
+  const { port, shutdown } = serveOnPortZero((req) => {
+    const url = new URL(req.url);
+    if (url.pathname === "/version") {
+      return Response.json({ version: "99.0.0" });
+    }
+    if (url.pathname === "/vaults/vault-1/storage") {
+      return Response.json({
+        total: 10 * 1024 ** 3,
+        free: 8 * 1024 ** 3,
+        used: 2 * 1024 ** 3,
+        vault_used: 2048,
+      });
+    }
+    return new Response("not found", { status: 404 });
+  });
+  try {
+    await seedConfiguredState(d.stateDir, { serverUrl: `http://127.0.0.1:${port}` });
+    await Deno.writeTextFile(
+      `${d.stateDir}/${STATUS_FILE}`,
+      JSON.stringify({ state: "live", pending: 9, dropped: 2 }),
+    );
+    await Deno.writeTextFile(
+      `${d.stateDir}/local-files.json`,
+      JSON.stringify([{ path: "a (conflict Dev 2026-01-01 120000).md", deleted: false }]),
+    );
+    const res = makeIo();
+    const code = await runCliCommand(
+      { kind: "status", stateDir: d.stateDir, twinDir: d.twinDir, verbose: false },
+      res.io,
+    );
+    assertEquals(code, 0);
+    const text = res.out.join("");
+    assert(text.includes("daemon: stopped"));
+    assert(!text.includes("state: live"));
+    assert(!text.includes("pending: 9"));
+    assert(text.includes("conflicts: 1"));
+    assert(text.includes("server_version: 99.0.0"));
+    assert(text.includes("version_hint: Plugin update available"));
+    assert(text.includes("storage: This vault 2 KB · 8 GB free"));
+    assert(pkg.version !== "99.0.0");
+  } finally {
+    await shutdown();
+    d.cleanup();
+  }
+});
+
+Deno.test("cli-commands - activity prints empty message, formats rows lock-free, and resolves device names", async () => {
+  const d = await makeDirs();
+  const { port, shutdown } = serveOnPortZero((req) => {
+    const url = new URL(req.url);
+    if (url.pathname === "/vaults/vault-1/devices/status") {
+      return Response.json({
+        head_seq: 1,
+        devices: [{ id: "dev-remote", name: "Phone", last_seen_at: 1, applied_seq: 1 }],
+      });
+    }
+    return new Response("not found", { status: 404 });
+  });
+  try {
+    const empty = makeIo();
+    assertEquals(
+      await runCliCommand(
+        { kind: "activity", stateDir: d.stateDir, twinDir: d.twinDir, verbose: false },
+        empty.io,
+      ),
+      0,
+    );
+    assertEquals(empty.out.join(""), "No sync activity yet.\n");
+    await assertRejects(() => Deno.stat(d.stateDir), Deno.errors.NotFound);
+
+    await seedConfiguredState(d.stateDir, { serverUrl: `http://127.0.0.1:${port}` });
+    await Deno.writeTextFile(
+      `${d.stateDir}/activity-log.json`,
+      serializeActivity([
+        {
+          path: "notes/remote.md",
+          kind: "download",
+          deviceId: "dev-remote",
+          deviceLabel: "Another device",
+          cause: null,
+          at: Date.now(),
+          saves: 0,
+        },
+        {
+          path: "notes/local.md",
+          kind: "upload",
+          deviceId: null,
+          deviceLabel: "twin-box",
+          cause: null,
+          at: Date.now() - 1000,
+          saves: 2,
+        },
+      ]),
+    );
+    const host = new HeadlessHost(d.twinDir, d.stateDir);
+    try {
+      const res = makeIo();
+      assertEquals(
+        await runCliCommand(
+          { kind: "activity", stateDir: d.stateDir, twinDir: d.twinDir, verbose: false },
+          res.io,
+        ),
+        0,
+      );
+      const out = res.out.join("");
+      assert(out.includes("Today\n"));
+      assert(out.includes("notes/remote.md"));
+      assert(out.includes("Downloaded · Phone"));
+      assert(out.includes("notes/local.md"));
+      assert(out.includes("Uploaded · twin-box · 2 saves"));
+    } finally {
+      await host.shutdown();
+    }
+  } finally {
+    await shutdown();
+    d.cleanup();
+  }
+});
+
+Deno.test("cli-commands - logs prints empty message and Copy-logs format lock-free", async () => {
+  const d = await makeDirs();
+  clearLog();
+  try {
+    const empty = makeIo();
+    assertEquals(
+      await runCliCommand(
+        { kind: "logs", stateDir: d.stateDir, twinDir: d.twinDir, verbose: false },
+        empty.io,
+      ),
+      0,
+    );
+    assertEquals(empty.out.join(""), "No logs.\n");
+    await assertRejects(() => Deno.stat(d.stateDir), Deno.errors.NotFound);
+
+    await seedConfiguredState(d.stateDir);
+    await Deno.writeTextFile(
+      `${d.stateDir}/${RECENT_LOG_FILE}`,
+      [
+        JSON.stringify({ ts: 1_700_000_000_000, level: "info", msg: "hello", fields: { seq: 5 } }),
+        '{"ts":1700000001000,"level":"warn","msg":"torn',
+        JSON.stringify({ ts: 1_700_000_002_000, level: "warn", msg: "watch out", fields: {} }),
+      ].join("\n"),
+    );
+
+    const host = new HeadlessHost(d.twinDir, d.stateDir);
+    try {
+      const res = makeIo();
+      assertEquals(
+        await runCliCommand(
+          { kind: "logs", stateDir: d.stateDir, twinDir: d.twinDir, verbose: false },
+          res.io,
+        ),
+        0,
+      );
+      const out = res.out.join("");
+      assert(out.startsWith("Times: "));
+      assert(out.includes("[info] hello · seq=5"));
+      assert(out.includes("[warn] watch out"));
+      assert(!out.includes("torn"));
+    } finally {
+      await host.shutdown();
+    }
+  } finally {
+    clearLog();
     d.cleanup();
   }
 });

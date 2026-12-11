@@ -1,8 +1,10 @@
 import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
-import { defaultStateDir, HeadlessHost } from "../../../cli/host.ts";
+import { defaultStateDir, HeadlessHost, STATUS_FILE } from "../../../cli/host.ts";
 import { deriveKeys, makeVerifier } from "../../../core/crypto.ts";
 import { b64encode } from "../../../core/protocol.ts";
+import { clearLog, log, RECENT_LOG_FILE } from "../../../plugin/plumbing/log.ts";
 import { DEFAULT_SETTINGS } from "../../../plugin/plumbing/settings-types.ts";
+import { parseActivity } from "../../../plugin/sync/activity-log.ts";
 import pkg from "../../../package.json" with { type: "json" };
 
 const TEST_KDF = { ops: 1, mem: 8192 };
@@ -102,8 +104,8 @@ Deno.test("HeadlessHost - routes pluginDataPath to stateDir and exposes DiskVaul
   try {
     assertEquals(host.manifest.version, pkg.version);
     assertEquals(host.app.vault.configDir, ".obsidian");
-    assertEquals(host.activity, null);
-    assertEquals(host.statusBar, null);
+    assert(host.activity !== null);
+    assert(host.statusBar !== null);
     assertEquals(host.settingTab, null);
     host.app.vault.on("modify", () => {});
     host.app.vault.off("modify", () => {});
@@ -158,7 +160,7 @@ Deno.test("HeadlessHost - key-cache shim round trips at 0600, clears on null, an
       assert(host.syncManager !== null);
       assertEquals(host.transport?.getState(), "disconnected");
 
-      // No activity-log.json created since activity = null.
+      // No activity-log.json created before any activity is recorded.
       await assertRejects(() => Deno.stat(`${d.stateDir}/activity-log.json`), Deno.errors.NotFound);
 
       // Clearing with null deletes key-cache.json.
@@ -546,6 +548,107 @@ Deno.test("HeadlessHost - beginRejoinRebuild resets stale lastRejoinBackup befor
     } finally {
       await host.shutdown();
     }
+  } finally {
+    d.cleanup();
+  }
+});
+
+Deno.test("HeadlessHost - activity recorder flushes on shutdown, reloads, and respects clear", async () => {
+  const d = await makeDirs();
+  try {
+    const host1 = new HeadlessHost(d.twinDir, d.stateDir);
+    try {
+      host1.pluginSettings.deviceName = "twin-box";
+      host1.pluginSettings.deviceId = "dev-1";
+      host1.activity.record({ path: "notes/a.md", kind: "upload" });
+    } finally {
+      await host1.shutdown();
+    }
+
+    const raw = await Deno.readTextFile(`${d.stateDir}/activity-log.json`);
+    const entries = parseActivity(raw);
+    assertEquals(entries?.map((e) => e.path), ["notes/a.md"]);
+
+    const host2 = new HeadlessHost(d.twinDir, d.stateDir);
+    try {
+      assertEquals(host2.activity.entries.get("notes/a.md")?.kind, "upload");
+      host2.activity.clear();
+      await Deno.remove(`${d.stateDir}/activity-log.json`);
+    } finally {
+      await host2.shutdown();
+    }
+    await assertRejects(() => Deno.stat(`${d.stateDir}/activity-log.json`), Deno.errors.NotFound);
+  } finally {
+    d.cleanup();
+  }
+});
+
+Deno.test("HeadlessHost - log persistence writes recent-log.jsonl, drains on shutdown, and restores on restart", async () => {
+  const d = await makeDirs();
+  clearLog();
+  try {
+    const host1 = new HeadlessHost(d.twinDir, d.stateDir);
+    try {
+      host1.pluginSettings.serverUrl = "http://127.0.0.1:1";
+      host1.pluginSettings.vaultId = "v1";
+      host1.pluginSettings.deviceToken = "tok";
+      log.info("twin-saved-info", { step: 1 });
+    } finally {
+      await host1.shutdown();
+    }
+
+    const firstText = await Deno.readTextFile(`${d.stateDir}/${RECENT_LOG_FILE}`);
+    assert(firstText.includes("twin-saved-info"));
+    clearLog();
+
+    const host2 = new HeadlessHost(d.twinDir, d.stateDir);
+    try {
+      host2.pluginSettings.serverUrl = "http://127.0.0.1:1";
+      host2.pluginSettings.vaultId = "v1";
+      host2.pluginSettings.deviceToken = "tok";
+      log.warn("twin-second-warn");
+    } finally {
+      await host2.shutdown();
+    }
+
+    const secondText = await Deno.readTextFile(`${d.stateDir}/${RECENT_LOG_FILE}`);
+    assert(secondText.includes("twin-saved-info"));
+    assert(secondText.includes("--- restarted ---"));
+    assert(secondText.includes("twin-second-warn"));
+  } finally {
+    clearLog();
+    d.cleanup();
+  }
+});
+
+Deno.test("HeadlessHost - statusBar writes minimal status.json coalesced and removes on shutdown", async () => {
+  const d = await makeDirs();
+  try {
+    const host = new HeadlessHost(d.twinDir, d.stateDir);
+    try {
+      host.statusBar!.updateState("connecting");
+      host.statusBar!.updatePending(4);
+      host.statusBar!.updatePending(2);
+      host.statusBar!.updateDropped(1);
+      host.statusBar!.updateState("live");
+
+      // Wait for coalesced writes to land on disk.
+      for (let i = 0; i < 50; i++) {
+        try {
+          const parsed = JSON.parse(await Deno.readTextFile(`${d.stateDir}/${STATUS_FILE}`));
+          if (parsed.state === "live" && parsed.pending === 2 && parsed.dropped === 1) break;
+        } catch {
+          // retry
+        }
+        await new Promise((r) => setTimeout(r, 10));
+      }
+      const parsed = JSON.parse(await Deno.readTextFile(`${d.stateDir}/${STATUS_FILE}`));
+      assertEquals(Object.keys(parsed).sort(), ["dropped", "pending", "state"]);
+      assertEquals(parsed, { state: "live", pending: 2, dropped: 1 });
+    } finally {
+      await host.shutdown();
+    }
+    await assertRejects(() => Deno.stat(`${d.stateDir}/${STATUS_FILE}`), Deno.errors.NotFound);
   } finally {
     d.cleanup();
   }

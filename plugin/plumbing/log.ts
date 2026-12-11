@@ -111,7 +111,7 @@ function isLogEntry(raw: unknown): raw is LogEntry {
     typeof e.fields === "object" && e.fields !== null && !Array.isArray(e.fields);
 }
 
-function parseLogJsonl(raw: ArrayBuffer | Uint8Array | null): LogEntry[] {
+export function parseLogJsonl(raw: ArrayBuffer | Uint8Array | null): LogEntry[] {
   if (!raw) return [];
   const text = new TextDecoder().decode(raw);
   const out: LogEntry[] = [];
@@ -136,7 +136,7 @@ function pruneEntries(entries: readonly LogEntry[], now: number): LogEntry[] {
 
 class LogPersister {
   private timer: number | null = null;
-  private inFlight = false;
+  private inFlight: Promise<void> | null = null;
   private flushQueued = false;
   private disposed = false;
   private unsub: (() => void) | null = null;
@@ -165,6 +165,7 @@ class LogPersister {
       return;
     }
     this.unsub = subscribeLog((entry) => this.onEntry(entry));
+    if (getRecentLog().length > 0) await this.flush();
   }
 
   private onEntry(entry: LogEntry): void {
@@ -191,12 +192,22 @@ class LogPersister {
     }
   }
 
-  private async flush(): Promise<void> {
+  private flush(): Promise<void> {
     if (this.inFlight) {
       this.flushQueued = true;
-      return;
+      return this.inFlight;
     }
-    this.inFlight = true;
+    this.inFlight = this.doFlush().finally(() => {
+      this.inFlight = null;
+      if (this.flushQueued) {
+        this.flushQueued = false;
+        void this.flush();
+      }
+    });
+    return this.inFlight;
+  }
+
+  private async doFlush(): Promise<void> {
     this.cancelTimer();
     try {
       const lines: string[] = [];
@@ -210,12 +221,6 @@ class LogPersister {
       await this.io.write(new TextEncoder().encode(lines.join("\n")));
     } catch {
       // silent: never emit logs from persistence failures
-    } finally {
-      this.inFlight = false;
-      if (this.flushQueued) {
-        this.flushQueued = false;
-        void this.flush();
-      }
     }
   }
 
@@ -230,18 +235,21 @@ class LogPersister {
     this.flushQueued = false;
   }
 
-  stop(): void {
+  async stop(): Promise<void> {
     this.disposed = true;
     this.unsub?.();
     this.unsub = null;
     this.flushPending();
+    while (this.inFlight) {
+      await this.inFlight;
+    }
   }
 }
 
 let activePersister: LogPersister | null = null;
 
 export function startLogPersistence(io: LogPersistenceIO): Promise<void> {
-  activePersister?.stop();
+  void activePersister?.stop();
   activePersister = new LogPersister(io);
   return activePersister.start();
 }
@@ -250,7 +258,8 @@ export function flushLogPersistence(): void {
   activePersister?.flushPending();
 }
 
-export function stopLogPersistence(): void {
-  activePersister?.stop();
+export function stopLogPersistence(): Promise<void> {
+  const prev = activePersister;
   activePersister = null;
+  return prev ? prev.stop() : Promise.resolve();
 }
