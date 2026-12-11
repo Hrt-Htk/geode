@@ -12,6 +12,7 @@ import { parseExportCommand } from "./export-commands.ts";
 import { parseHistoryCommand } from "./history-commands.ts";
 import { defaultStateDir } from "./host.ts";
 import { parseTrashCommand, type TrashKind } from "./trash-parse.ts";
+import { parseUpdateCommand } from "./update-commands.ts";
 import { parseVaultCommand } from "./vault-commands.ts";
 
 const EXIT_USAGE = 64;
@@ -54,6 +55,8 @@ Commands:
   vaults          List the server's vaults as TSV (admin token, lock-free)
   vault rename    Rename this vault (takes daemon.lock)
   server          Change this vault's server address (takes daemon.lock)
+  update          Show the server version and whether an update is available
+  update run      Trigger a server update and wait for its result
   lock            Clear the key cache (takes daemon.lock)
 
 Global options:
@@ -136,6 +139,8 @@ const ALLOWED_FLAGS: Record<CliCommand["kind"], Set<string>> = {
   vaults: new Set([...GLOBAL_FLAGS, "server", "admin-token-file"]),
   "vault-rename": new Set(GLOBAL_FLAGS),
   server: new Set(GLOBAL_FLAGS),
+  update: new Set(GLOBAL_FLAGS),
+  "update-run": new Set([...GLOBAL_FLAGS, "admin-token-file"]),
   lock: new Set(GLOBAL_FLAGS),
   config: new Set(GLOBAL_FLAGS),
   "config-get": new Set(GLOBAL_FLAGS),
@@ -220,6 +225,7 @@ const SUBCOMMANDS: Record<string, Set<string>> = {
   devices: new Set(["rename", "revoke"]),
   config: new Set(["get", "set", "include", "exclude"]),
   conflicts: new Set(["resolve"]),
+  update: new Set(["run"]),
 };
 
 function resolveCommandKind(pos: string[]): { kind: CliCommand["kind"]; rest: string[] } | null {
@@ -298,6 +304,8 @@ const PARSERS: Partial<Record<CliCommand["kind"], ArgsParser>> = {
   "vault-rename": parseVaultCommand as ArgsParser,
   server: parseVaultCommand as ArgsParser,
   lock: parseVaultCommand as ArgsParser,
+  update: parseUpdateCommand as ArgsParser,
+  "update-run": parseUpdateCommand as ArgsParser,
 };
 
 type SimpleKind = "leave" | "pause" | "status" | "activity" | "logs" | "holds" | "conflicts";

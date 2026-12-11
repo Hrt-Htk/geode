@@ -106,7 +106,7 @@ It applies no scope filter: the reconciler already filters paths via `isSyncable
   and awaiting the watch loop and any in-flight scan; once stopped, the scan completion path never
   starts `pendingRerun`.
 
-## CLI commands (`cli/main.ts`, `cli/commands.ts`, `cli/runtime.ts`, `cli/sync-commands.ts`, `cli/control-commands.ts`, `cli/inspect.ts`, `cli/conflicts-commands.ts`, `cli/history-commands.ts`, `cli/trash-commands.ts`, `cli/trash-parse.ts`, `cli/device-commands.ts`, `cli/config-commands.ts`, `cli/export-commands.ts`, `cli/vault-commands.ts`)
+## CLI commands (`cli/main.ts`, `cli/commands.ts`, `cli/runtime.ts`, `cli/sync-commands.ts`, `cli/control-commands.ts`, `cli/inspect.ts`, `cli/conflicts-commands.ts`, `cli/history-commands.ts`, `cli/trash-commands.ts`, `cli/trash-parse.ts`, `cli/device-commands.ts`, `cli/config-commands.ts`, `cli/export-commands.ts`, `cli/vault-commands.ts`, `cli/update-commands.ts`)
 
 Run via `deno task geode <command> [options]`. Global flags: `--state-dir <dir>` (precedence:
 `--state-dir` > `GEODE_STATE_DIR` > `defaultStateDir()`), `--twin <dir>` (precedence: `--twin` >
@@ -153,6 +153,8 @@ Secrets never go on argv: `--passphrase` and `--admin-token` fail with exit `64`
 | `vaults` | Lock-free list of the server's vaults (`listVaults`, admin token): headerless TSV `id<TAB>name<TAB>devices<TAB>created_iso_utc<TAB>last_seen_iso_utc`; `--server` or the configured `settings.serverUrl`; empty stdout when there are none; tabs/newlines in the name become spaces | `0` ok, `64` bad args, `78` unconfigured without `--server` / admin token needed, `1` error |
 | `vault rename` | `(<name>)`: name validated with `validateVaultName` (`plugin/ui/confirm-copy.ts`) at parse time; takes `daemon.lock` (`withHost`), calls `renameVaultSelf` with this device's token, and updates `settings.vaultName` + `saveSettings()` only after the server accepted the rename | `0` ok, `64` bad args/name, `78` unconfigured, `1` daemon.lock held / server error |
 | `server` | `(<url>)`: validates (`validateServerUrl`, `plugin/plumbing/server-address.ts`), probes (`checkServerVault`; a failed probe prints `serverAddressCheckMessage` and keeps the old address), then saves `httpBase(url)` under `daemon.lock`; an `http://` address warns on stderr | `0` ok, `64` bad url, `78` unconfigured, `1` daemon.lock held / probe failure / error |
+| `update` | Lock-free read (`fetchServerVersion` + `fetchUpdateStatus`, device token, no keys): `key: value` lines `server` (the version the server runs), `plugin` (the `package.json` version), `update_available` (`yes` when the server is older, `compareSemVer`), `job_installed` (a heartbeat younger than three minutes) | `0` ok, `64` bad args, `78` unconfigured, `1` error |
+| `update run` | `[--admin-token-file <f>]`: lock-free; the admin token (`--admin-token-file` > `GEODE_ADMIN_TOKEN` > TTY prompt), without one exit `78` and print `SERVER_UPDATE_COMMAND`; checks the host job first (not installed: exit `78` with the command, no request); then `startServerUpdate` (`plugin/plumbing/server-update-run.ts`, shared with the plugin's `ServerUpdate`) POSTs `/update` and polls the job's state every 2 s until the result or the plugin's deadlines (`NO_RESULT_MS` 150 s, `RUN_LIMIT_MS` 12 min): `updated`/`up-to-date` print the outcome line and exit `0`; a failure word or an expired run print the outcome and `SERVER_UPDATE_COMMAND` and exit `1`; `rate-limited` exits `1` | `0` updated/up-to-date, `64` bad args, `78` unconfigured / no admin token / job not installed, `1` failure word / request or auth failure / rate-limited / deadline |
 | `lock` | Takes `daemon.lock`, `lockVault` (`plugin/plumbing/vault-lock.ts`) clears the key cache; prints `Already locked` (`0`) when no cache exists; warns that unattended `sync --watch` restarts need `--passphrase-file` or `geode unlock` | `0` ok/idempotent, `78` unconfigured, `1` daemon.lock held / error |
 
 - **Exit codes:** `0` success/signal, `1` transient/runtime error (network, timeout, dropped commit,
@@ -243,5 +245,6 @@ Tests: `test/unit/cli/disk-vault.test.ts`, `test/unit/cli/headless-host.test.ts`
 `test/unit/cli/cli-commands.test.ts`, `test/unit/cli/cli-history.test.ts`,
 `test/unit/cli/cli-trash.test.ts`, `test/unit/cli/cli-devices.test.ts`,
 `test/unit/cli/cli-conflicts.test.ts`, `test/unit/cli/cli-config.test.ts`, `test/unit/cli/cli-export.test.ts`,
-`test/unit/cli/cli-vault.test.ts`, and
+`test/unit/cli/cli-vault.test.ts`, `test/unit/cli/cli-update.test.ts`,
+`test/unit/plugin/server-update-run.test.ts`, and
 `test/e2e/scenarios/twin-*.twin.spec.ts`.
