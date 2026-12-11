@@ -1,6 +1,9 @@
-import { DiskVault } from "../../../cli/disk-vault.ts";
+import { DiskVault, listTwinFilesSync } from "../../../cli/disk-vault.ts";
 import { atomicWriteBinary } from "../../../plugin/plumbing/atomic-write.ts";
+import { ConflictHandler } from "../../../plugin/sync/conflict-handler.ts";
+import { countConflictFiles } from "../../../plugin/sync/conflict-list.ts";
 import { enumerateDisk } from "../../../plugin/sync/enumerate-disk.ts";
+import { Transport } from "../../../plugin/sync/transport.ts";
 import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
 
 const enc = new TextEncoder();
@@ -133,12 +136,43 @@ Deno.test("DiskVault - list skips symlink entries", async () => {
   }
 });
 
-Deno.test("DiskVault - getAllLoadedFiles is empty", async () => {
+Deno.test("DiskVault - getAllLoadedFiles lists twin files, skips symlinks and .obsidian, and drives ConflictHandler.getConflictCount", async () => {
   const d = await makeDirs();
   try {
     const v = new DiskVault(d.twinDir, d.stateDir);
     await v.adapter.writeBinary("a.md", enc.encode("x"));
-    assertEquals(v.getAllLoadedFiles(), []);
+    await v.adapter.writeBinary("sub/b.md", enc.encode("y"));
+    const conflictPath = "sub/b (conflict Phone 2026-01-01 120000).md";
+    await v.adapter.writeBinary(conflictPath, enc.encode("conflict"));
+    await v.adapter.writeBinary(".obsidian/plugins/geode/data.json", enc.encode("{}"));
+    await Deno.symlink(
+      "a.md",
+      `${d.twinDir}/link (conflict Phone 2026-01-01 120000).md`,
+    );
+
+    const files = v.getAllLoadedFiles().map((f) => f.path).sort();
+    assertEquals(files, ["a.md", conflictPath, "sub/b.md"]);
+    assertEquals(countConflictFiles(v.getAllLoadedFiles()), 1);
+
+    const handler = new ConflictHandler({
+      vault: v as unknown as ConstructorParameters<typeof ConflictHandler>[0]["vault"],
+      vaultId: "v1",
+      getDeviceName: () => "twin",
+      deviceId: "d1",
+      transport: new Transport(),
+      getState: () => null,
+      getKeys: () => null,
+      onStatusUpdate: null,
+      versionCache: new Map(),
+      localEditPaths: new Set(),
+      suppressSelfWrite: () => {},
+      pendingRenameTarget: () => undefined,
+      files: () => v.getAllLoadedFiles(),
+    });
+    assertEquals(handler.getConflictCount(), 1);
+    await v.adapter.remove(conflictPath);
+    assertEquals(handler.getConflictCount(), 0);
+    assertEquals(listTwinFilesSync(`${d.twinDir}/missing`), []);
   } finally {
     d.cleanup();
   }

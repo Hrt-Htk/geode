@@ -7,7 +7,7 @@ import { leaveVault } from "../plugin/plumbing/vault-lock.ts";
 import { joinWithAdminFlow } from "../plugin/sync/flows.ts";
 import { rejoinResultText } from "../plugin/ui/setup-wizard-logic.ts";
 import { runPause, runResume, runResync } from "./control-commands.ts";
-import { runHolds, runStatus } from "./inspect.ts";
+import { runActivity, runHolds, runLogs, runStatus } from "./inspect.ts";
 import { type BaseCmd, type CliIo, unlockHeadless, withHost } from "./runtime.ts";
 import {
   type HoldsResolveMode,
@@ -36,6 +36,8 @@ export type CliCommand =
   | (BaseCmd & { kind: "resume"; passphraseFile?: string })
   | (BaseCmd & { kind: "resync"; passphraseFile?: string })
   | (BaseCmd & { kind: "status" })
+  | (BaseCmd & { kind: "activity" })
+  | (BaseCmd & { kind: "logs" })
   | (BaseCmd & { kind: "holds" })
   | (BaseCmd & { kind: "holds-resolve"; passphraseFile?: string; mode: HoldsResolveMode });
 
@@ -137,7 +139,11 @@ export function runCliCommand(cmd: CliCommand, io: CliIo): Promise<number> {
     case "resync":
       return runResync(cmd, io);
     case "status":
-      return runStatus(cmd.stateDir, io);
+      return runStatus(cmd, io);
+    case "activity":
+      return runActivity(cmd.stateDir, io);
+    case "logs":
+      return Promise.resolve(runLogs(cmd.stateDir, io));
     case "holds":
       return Promise.resolve(runHolds(cmd.stateDir, io));
     case "holds-resolve":

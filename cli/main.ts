@@ -21,6 +21,8 @@ Commands:
   resume          Resume paused sync ([--passphrase-file] if completing rejoin)
   resync          Rebuild local sync state from server heads ([--passphrase-file])
   status          Show local sync status without taking daemon.lock
+  activity        Show persisted sync activity log without taking daemon.lock
+  logs            Export recent persisted logs without taking daemon.lock
   holds           List active mass-delete hold
   holds resolve   Resolve a hold (--restore-all | --delete-all | --delete <path>)
 
@@ -61,6 +63,8 @@ const ALLOWED_FLAGS: Record<CliCommand["kind"], Set<string>> = {
   resume: new Set([...GLOBAL_FLAGS, "passphrase-file"]),
   resync: new Set([...GLOBAL_FLAGS, "passphrase-file"]),
   status: new Set(GLOBAL_FLAGS),
+  activity: new Set(GLOBAL_FLAGS),
+  logs: new Set(GLOBAL_FLAGS),
   holds: new Set(GLOBAL_FLAGS),
   "holds-resolve": new Set([
     ...GLOBAL_FLAGS,
@@ -88,7 +92,8 @@ function resolveCommandKind(pos: string[]): { kind: CliCommand["kind"]; rest: st
   if (
     pos[0] === "join" || pos[0] === "unlock" || pos[0] === "leave" ||
     pos[0] === "sync" || pos[0] === "pause" || pos[0] === "resume" ||
-    pos[0] === "resync" || pos[0] === "status"
+    pos[0] === "resync" || pos[0] === "status" || pos[0] === "activity" ||
+    pos[0] === "logs"
   ) {
     return { kind: pos[0], rest: pos.slice(1) };
   }
@@ -283,6 +288,7 @@ async function main(): Promise<void> {
   } finally {
     unsub?.();
   }
+  if (cmd.kind === "status" || cmd.kind === "activity") Deno.exit();
 }
 
 if (import.meta.main) {

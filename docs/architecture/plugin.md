@@ -109,7 +109,7 @@ cursor, and `state-persistence.ts` mirrors them to JSON files in the plugin data
 | `sync-cursor.json` | `last_seen_seq` + `last_backup_at` (plus a fixed `vault_id: "default"`), and `in_flight_apply` while a write of downloaded or merged bytes is in flight (#59) |
 | `activity-log.json` | the per-device activity log behind the activity modal |
 | `rekey-cursor.json` | resume cursor of an open re-key run (#559) |
-| `recent-log.jsonl` | last 10 minutes (max 2000) of Geode logs as JSON lines; warn/error immediate, info/debug 2 s batch |
+| `recent-log.jsonl` | last 10 minutes (max 2000) of Geode logs as JSON lines; warn/error immediate, info/debug 2 s batch; early entries emitted before startup read finish flush once empty persistence settles; `stopLogPersistence()` drains in-flight writes asynchronously (`onunload` calls `void stopLogPersistence()`) and `parseLogJsonl` is exported for lock-free inspection |
 
 Rules:
 

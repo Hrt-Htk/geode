@@ -5,6 +5,7 @@ import {
   log,
   LOG_RETENTION_MS,
   type LogEntry,
+  parseLogJsonl,
   setDebugLogging,
   startLogPersistence,
   stopLogPersistence,
@@ -477,9 +478,87 @@ Deno.test("plugin log - stopLogPersistence, flushLogPersistence, and clearLog li
 
     // stopLogPersistence flushes pending info on unload
     log.info("unload-pending");
-    stopLogPersistence();
-    await time.runMicrotasks();
+    await stopLogPersistence();
     assertEquals(writes.length, 2);
     assertEquals(writes[1].map((e) => e.msg), ["unload-pending"]);
+  });
+});
+
+Deno.test("plugin log - parseLogJsonl parses valid lines and skips blank or torn lines", () => {
+  assertEquals(parseLogJsonl(null), []);
+  const raw = new TextEncoder().encode([
+    "",
+    JSON.stringify({ ts: 1000, level: "info", msg: "ok", fields: { a: 1 } }),
+    JSON.stringify({ ts: 2000, level: "bogus", msg: "bad-level", fields: {} }),
+    '{"ts":3000,"level":"warn","msg":"torn',
+    JSON.stringify({ ts: 4000, level: "error", msg: "err", fields: {} }),
+  ].join("\n"));
+  assertEquals(
+    parseLogJsonl(raw).map((e) => e.msg),
+    ["ok", "err"],
+  );
+});
+
+Deno.test("plugin log - early logs emitted while empty read is pending are flushed", async () => {
+  const gate = deferred();
+  await withPersister({ autoStart: false }, async ({ writes }) => {
+    try {
+      const startPromise = startLogPersistence({
+        read: async () => {
+          await gate.promise;
+          return null;
+        },
+        write: (bytes) => {
+          writes.push(decodeJsonl(bytes));
+          return Promise.resolve();
+        },
+      });
+      log.info("early-before-empty-read");
+      gate.resolve();
+      await startPromise;
+      assertEquals(writes.length, 1);
+      assertEquals(writes[0].map((e) => e.msg), ["early-before-empty-read"]);
+    } finally {
+      gate.resolve();
+    }
+  });
+});
+
+Deno.test("plugin log - stopLogPersistence awaits in-flight and queued writes", async () => {
+  const gates: Array<{ promise: Promise<void>; resolve: () => void }> = [];
+  await withPersister({ autoStart: false }, async ({ writes }) => {
+    try {
+      await startLogPersistence({
+        read: () => Promise.resolve(null),
+        write: async (bytes) => {
+          const g = deferred();
+          gates.push(g);
+          writes.push(decodeJsonl(bytes));
+          await g.promise;
+        },
+      });
+      log.warn("first-in-flight");
+      log.warn("queued-follow-up");
+      assertEquals(writes.length, 1);
+
+      let stopped = false;
+      const stopping = stopLogPersistence().then(() => {
+        stopped = true;
+      });
+      await Promise.resolve();
+      assertEquals(stopped, false);
+
+      gates[0].resolve();
+      while (gates.length < 2) await Promise.resolve();
+      assertEquals(stopped, false, "must wait for queued follow-up flush before resolving");
+
+      gates[1].resolve();
+      await stopping;
+      assertEquals(stopped, true);
+      assertEquals(writes.length, 2);
+      assertEquals(writes[1].map((e) => e.msg), ["first-in-flight", "queued-follow-up"]);
+    } finally {
+      for (const g of gates) g.resolve();
+    }
   });
 });
