@@ -106,7 +106,7 @@ It applies no scope filter: the reconciler already filters paths via `isSyncable
   and awaiting the watch loop and any in-flight scan; once stopped, the scan completion path never
   starts `pendingRerun`.
 
-## CLI commands (`cli/main.ts`, `cli/commands.ts`, `cli/runtime.ts`, `cli/sync-commands.ts`, `cli/control-commands.ts`, `cli/inspect.ts`, `cli/history-commands.ts`, `cli/trash-commands.ts`, `cli/trash-parse.ts`, `cli/device-commands.ts`, `cli/export-commands.ts`)
+## CLI commands (`cli/main.ts`, `cli/commands.ts`, `cli/runtime.ts`, `cli/sync-commands.ts`, `cli/control-commands.ts`, `cli/inspect.ts`, `cli/history-commands.ts`, `cli/trash-commands.ts`, `cli/trash-parse.ts`, `cli/device-commands.ts`, `cli/export-commands.ts`, `cli/vault-commands.ts`)
 
 Run via `deno task geode <command> [options]`. Global flags: `--state-dir <dir>` (precedence:
 `--state-dir` > `GEODE_STATE_DIR` > `defaultStateDir()`), `--twin <dir>` (precedence: `--twin` >
@@ -119,6 +119,7 @@ Secrets never go on argv: `--passphrase` and `--admin-token` fail with exit `64`
 | Command | Behavior & reused engine calls | Exit codes |
 | --- | --- | --- |
 | `join` | `joinWithAdminFlow` (`plugin/sync/flows.ts`), sets `unlockTimeoutHours = 876_000`, persists key cache (`plugin/plumbing/key-cache.ts`) | `0` ok, `64` bad args, `1` error / wrong vault |
+| `create` | `createVaultFlow` (`plugin/sync/flows.ts`); `--strength lower\|standard\|higher` maps through `ENCRYPTION_PARAMS` (wizard parity) so the argon2 params are stored per vault (Rule 7); refuses an already configured state dir; sets `unlockTimeoutHours = 876_000`, persists key cache (`plugin/plumbing/key-cache.ts`) | `0` ok, `64` bad args / passphrase, `78` no admin token / no passphrase on non-TTY, `1` already configured / error |
 | `unlock` | `host.unlock(file)` or TTY `unlockVault` (`plugin/plumbing/vault-lock.ts`) | `0` ok, `64` bad args, `78` unconfigured, `1` error |
 | `leave` | Prints `not joined` (`0`) if unconfigured; else `leaveVault` (keeps twin files) | `0` ok, `64` bad args, `1` error |
 | `sync` | Waits for `onReconcilerStarted`, runs `await syncManager.reconcileNow()`, checks `getDroppedCount()` / `getPendingOps()` + live (else waits for next `onClean`), or `--timeout <sec>` (default `120`) | `0` clean, `64` bad args, `78` unconfigured/locked/hold/rekey-elsewhere/blocked/paused/resyncStop, `1` error/rekey-in-progress/timeout |
@@ -142,13 +143,18 @@ Secrets never go on argv: `--passphrase` and `--admin-token` fail with exit `64`
 | `devices rename` | `(<name>)`: name validated with `validateDeviceName` (`plugin/ui/device-name.ts`) at parse time; takes `daemon.lock` (`withHost`), calls `renameDeviceSelf` with this device's token, and updates `settings.deviceName` + `saveSettings()` only after the server accepted the rename | `0` ok, `64` bad args/name, `78` unconfigured, `1` daemon.lock held / server error |
 | `devices revoke` | `(<device-id>) [--admin-token-file <f>]`: lock-free; refuses this device's own id (`geode leave` self-revokes) and an id absent from the device list before asking for the admin token; the revoke itself needs the admin token (`--admin-token-file` > `GEODE_ADMIN_TOKEN` > TTY prompt), without one exit `78` and revoke nothing | `0` ok, `64` bad args, `78` unconfigured / admin token needed, `1` own id / unknown id / error |
 | `export` | Lock-free write of a decrypted plaintext copy of the vault heads to `<target>` via `exportDecryptedVault` (`plugin/sync/recovery.ts`), every destination confined inside `<target>` by `DiskVault`; `<target>` must be absent or an empty folder and not equal to or inside the twin or state folder (real paths), else `64` with nothing created; prints `Exported <N> file(s) to <target>`. The export is plaintext outside the vault: the target folder's own protection is the user's problem | `0` ok, `64` bad args/refused target, `78` unconfigured/locked, `1` write/network failure (the partial folder stays) |
+| `vaults` | Lock-free list of the server's vaults (`listVaults`, admin token): headerless TSV `id<TAB>name<TAB>devices<TAB>created_iso_utc<TAB>last_seen_iso_utc`; `--server` or the configured `settings.serverUrl`; empty stdout when there are none; tabs/newlines in the name become spaces | `0` ok, `64` bad args, `78` unconfigured without `--server` / admin token needed, `1` error |
+| `vault rename` | `(<name>)`: name validated with `validateVaultName` (`plugin/ui/confirm-copy.ts`) at parse time; takes `daemon.lock` (`withHost`), calls `renameVaultSelf` with this device's token, and updates `settings.vaultName` + `saveSettings()` only after the server accepted the rename | `0` ok, `64` bad args/name, `78` unconfigured, `1` daemon.lock held / server error |
+| `server` | `(<url>)`: validates (`validateServerUrl`, `plugin/plumbing/server-address.ts`), probes (`checkServerVault`; a failed probe prints `serverAddressCheckMessage` and keeps the old address), then saves `httpBase(url)` under `daemon.lock`; an `http://` address warns on stderr | `0` ok, `64` bad url, `78` unconfigured, `1` daemon.lock held / probe failure / error |
+| `lock` | Takes `daemon.lock`, `lockVault` (`plugin/plumbing/vault-lock.ts`) clears the key cache; prints `Already locked` (`0`) when no cache exists; warns that unattended `sync --watch` restarts need `--passphrase-file` or `geode unlock` | `0` ok/idempotent, `78` unconfigured, `1` daemon.lock held / error |
 
 - **Exit codes:** `0` success/signal, `1` transient/runtime error (network, timeout, dropped commit,
   re-key in progress, reconcile/watcher failure, or `daemon.lock` held), `64` invalid usage (`EX_USAGE`), `78` operator
   action needed (`EX_CONFIG`: unconfigured, locked without secret, mass-delete hold, remote re-key,
   blocked version, `resyncStop`, or `pauseAt > 0`).
-- **Daemon-lock policy:** all state-mutating commands (`join`, `unlock`, `leave`, `sync`, `pause`,
-  `resume`, `resync`, `holds resolve`, `restore`, `trash retention <days>`, `devices rename`) acquire
+- **Daemon-lock policy:** all state-mutating commands (`join`, `create`, `unlock`, `leave`, `sync`,
+  `pause`, `resume`, `resync`, `holds resolve`, `restore`, `trash retention <days>`, `devices rename`,
+  `vault rename`, `server`, `lock`) acquire
   `daemon.lock` via `withHost` (`cli/runtime.ts`); if
   `geode sync --watch` holds the lock, they fail with exit `1` (`stop geode sync --watch first`).
   Stopping `sync --watch` before `pause` prevents `systemd` restart loops via
@@ -223,5 +229,6 @@ Tests: `test/unit/cli/disk-vault.test.ts`, `test/unit/cli/headless-host.test.ts`
 `test/unit/cli/watcher-doorbell.test.ts`, `test/unit/cli/cli-args.test.ts`,
 `test/unit/cli/cli-commands.test.ts`, `test/unit/cli/cli-history.test.ts`,
 `test/unit/cli/cli-trash.test.ts`, `test/unit/cli/cli-devices.test.ts`,
-`test/unit/cli/cli-export.test.ts`, and
+`test/unit/cli/cli-export.test.ts`,
+`test/unit/cli/cli-vault.test.ts`, and
 `test/e2e/scenarios/twin-*.twin.spec.ts`.
