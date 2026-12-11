@@ -40,6 +40,8 @@ base branch.
    (`gh pr create` without `--draft`). Tick the PR body's gate-evidence checkboxes (the `Gate evidence`
    job fails until each required one is ticked). Multi-line messages via file: `gh ... --body-file <file>`,
    `git commit -F <file>` (inline `-m` mangles backticks/`${}`).
+   The job picks gates from the changed paths, not from what the change does (path tests above
+   `requiredGates` in `scripts/check-gate-evidence.ts`): a pure move into `plugin/ui/` still needs screenshots.
    The same job fails on docs drift: a changed file whose `covers:` doc did not change needs either the
    doc updated in this PR (`deno task docs:drift` names it) or a `docs: unaffected - <reason>` line in
    the body.

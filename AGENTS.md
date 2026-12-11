@@ -134,10 +134,10 @@ straight to `main`: no branch, issue, or PR.
 
 **Review loop** (→ skill `geode-review-loop`): any non-trivial change gets a correctness review
 and a Rule 5 lean review before a PR leaves draft (diffs ≤ ~100 lines may be reviewed inline).
-A non-trivial change's plan gets a lean review before any build (`lean-code-reviewer` persona
-applied to the plan: what is superfluous, what can be simplified, deleted or replaced).
-Findings go on the PR, ending with the `Review pass: done` marker; tick the PR body's
-`Review pass` checkbox for the gate-evidence job. **Never flip a PR draft→ready without the
+A non-trivial change's plan gets a lean review before it goes to the owner or to a build
+(`lean-code-reviewer` persona applied to the plan: what is superfluous, what can be simplified,
+deleted or replaced). Findings go on the PR, ending with the `Review pass: done` marker; tick the PR
+body's `Review pass` checkbox for the gate-evidence job. **Never flip a PR draft→ready without the
 review pass.**
 
 **UI changes**: load skill `geode-ui`. The screenshot loop is a **Done** gate (below), not optional
