@@ -23,6 +23,7 @@ import {
   withHost,
 } from "./runtime.ts";
 import { createSettler } from "./sync-commands.ts";
+import { validateVaultPath } from "./trash-parse.ts";
 
 const RECONCILER_START_TIMEOUT_MS = 120_000;
 
@@ -37,6 +38,25 @@ export type SeqCmd = BaseCmd & {
   seq: number;
   passphraseFile?: string;
 };
+
+export function parseHistoryCommand(
+  kind: "history" | "show" | "restore",
+  rest: string[],
+  parsed: Record<string, unknown>,
+  base: BaseCmd,
+): HistoryCmd | SeqCmd | string {
+  const raw = rest[0];
+  const path = validateVaultPath(raw);
+  if (path === null) return `invalid path: ${raw}`;
+  const passphraseFile = parsed["passphrase-file"] as string | undefined;
+  if (kind === "history") {
+    return { kind, ...base, path, passphraseFile };
+  }
+  if (!/^\d+$/.test(rest[1])) return `invalid seq: ${rest[1]}`;
+  const seq = Number(rest[1]);
+  if (!Number.isSafeInteger(seq) || seq <= 0) return `invalid seq: ${rest[1]}`;
+  return { kind, ...base, path, seq, passphraseFile };
+}
 
 export function restoreFailureText(error: unknown): string {
   if (error instanceof RestoreBusy) return RESTORE_BUSY_NOTICE;

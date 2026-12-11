@@ -18,6 +18,8 @@ import type { InspectIo } from "./inspect.ts";
 
 export type BaseCmd = { stateDir: string; twinDir: string; verbose: boolean };
 
+export const YEAR_HOURS_100 = 876_000;
+
 const normDir = (dir: string) => dir.replace(/\/+$/, "") || "/";
 
 export const sanitize = (s: string) => s.replace(/[\t\r\n]/g, " ");

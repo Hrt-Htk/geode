@@ -4,11 +4,13 @@ import { parseArgs } from "@std/cli/parse-args";
 import { promptSecret } from "@std/cli/prompt-secret";
 import { setDebugEnabled } from "../core/log.ts";
 import { subscribeLog } from "../plugin/plumbing/log.ts";
-import { validateDeviceName } from "../plugin/ui/device-name.ts";
 import { type CliCommand, type CliIo, type HoldsResolveMode, runCliCommand } from "./commands.ts";
-import { type DevicesCmd } from "./device-commands.ts";
+import { parseDevicesCommand } from "./device-commands.ts";
+import { parseExportCommand } from "./export-commands.ts";
+import { parseHistoryCommand } from "./history-commands.ts";
 import { defaultStateDir } from "./host.ts";
-import { parseTrashCommand, type TrashKind, validateVaultPath } from "./trash-parse.ts";
+import { parseTrashCommand, type TrashKind } from "./trash-parse.ts";
+import { parseVaultCommand } from "./vault-commands.ts";
 
 const EXIT_USAGE = 64;
 const DEFAULT_SYNC_TIMEOUT_SEC = 120;
@@ -17,6 +19,7 @@ const USAGE = `Usage: geode <command> [options]
 
 Commands:
   join            Join an existing vault (--server, --vault, [--device])
+  create          Create a new vault (--server, --name, [--device], [--strength])
   unlock          Unlock the local state with passphrase or key cache
   leave           Revoke this twin and clear local state (keeps twin files)
   sync            Run one sync pass (or --watch for daemon mode)
@@ -39,6 +42,10 @@ Commands:
   devices rename  Rename this device (takes daemon.lock)
   devices revoke  Revoke a device with the admin token
   export          Write a decrypted plaintext copy of the vault to <target>
+  vaults          List the server's vaults as TSV (admin token, lock-free)
+  vault rename    Rename this vault (takes daemon.lock)
+  server          Change this vault's server address (takes daemon.lock)
+  lock            Clear the key cache (takes daemon.lock)
 
 Global options:
   --state-dir <dir>  Override state dir (or GEODE_STATE_DIR)
@@ -58,6 +65,8 @@ const STRING_FLAGS = [
   "passphrase-file",
   "timeout",
   "delete",
+  "name",
+  "strength",
 ];
 const BOOL_FLAGS = ["verbose", "watch", "restore-all", "delete-all", "all", "expired", "help"];
 
@@ -104,6 +113,19 @@ const ALLOWED_FLAGS: Record<CliCommand["kind"], Set<string>> = {
   devices: new Set(GLOBAL_FLAGS),
   "devices-rename": new Set(GLOBAL_FLAGS),
   "devices-revoke": new Set([...GLOBAL_FLAGS, "admin-token-file"]),
+  create: new Set([
+    ...GLOBAL_FLAGS,
+    "server",
+    "name",
+    "device",
+    "strength",
+    "admin-token-file",
+    "passphrase-file",
+  ]),
+  vaults: new Set([...GLOBAL_FLAGS, "server", "admin-token-file"]),
+  "vault-rename": new Set(GLOBAL_FLAGS),
+  server: new Set(GLOBAL_FLAGS),
+  lock: new Set(GLOBAL_FLAGS),
 };
 
 /** Positional arguments per command: the rest of the argv before the flags. */
@@ -115,6 +137,8 @@ const POSITIONALS: Partial<Record<CliCommand["kind"], string[]>> = {
   devices: [],
   "devices-rename": ["<name>"],
   "devices-revoke": ["<device-id>"],
+  "vault-rename": ["<name>"],
+  server: ["<url>"],
 };
 
 /** Commands whose positionals are variadic or optional: the parser checks them. */
@@ -163,6 +187,10 @@ const SINGLE_WORD_COMMANDS = new Set<CliCommand["kind"]>([
   "history",
   "show",
   "restore",
+  "create",
+  "vaults",
+  "server",
+  "lock",
 ]);
 
 function resolveCommandKind(pos: string[]): { kind: CliCommand["kind"]; rest: string[] } | null {
@@ -183,6 +211,10 @@ function resolveCommandKind(pos: string[]): { kind: CliCommand["kind"]; rest: st
       return { kind: `devices-${sub}`, rest: pos.slice(2) };
     }
     return { kind: "devices", rest: pos.slice(1) };
+  }
+  if (pos[0] === "vault") {
+    if (pos[1] === "rename") return { kind: "vault-rename", rest: pos.slice(2) };
+    return null;
   }
   const kind = pos[0] as CliCommand["kind"];
   if (SINGLE_WORD_COMMANDS.has(kind)) return { kind, rest: pos.slice(1) };
@@ -223,79 +255,26 @@ function parseHoldsResolveMode(parsed: Record<string, unknown>): HoldsResolveMod
   return { kind: "delete", paths: delPaths };
 }
 
-function parseHistoryCommand(
-  kind: "history" | "show" | "restore",
-  rest: string[],
-  parsed: Record<string, unknown>,
-  base: { stateDir: string; twinDir: string; verbose: boolean },
-): ParsedCliArgs {
-  const raw = rest[0];
-  const path = validateVaultPath(raw);
-  if (path === null) return usageError(`invalid path: ${raw}`);
-  const passphraseFile = parsed["passphrase-file"] as string | undefined;
-  if (kind === "history") {
-    return { ok: true, help: false, command: { kind, ...base, path, passphraseFile } };
-  }
-  if (!/^\d+$/.test(rest[1])) return usageError(`invalid seq: ${rest[1]}`);
-  const seq = Number(rest[1]);
-  if (!Number.isSafeInteger(seq) || seq <= 0) return usageError(`invalid seq: ${rest[1]}`);
-  return { ok: true, help: false, command: { kind, ...base, path, seq, passphraseFile } };
-}
-
-function parseDevicesCommand(
-  kind: DevicesCmd["kind"],
-  rest: string[],
-  parsed: Record<string, unknown>,
-  base: { stateDir: string; twinDir: string; verbose: boolean },
-): ParsedCliArgs {
-  if (kind === "devices") return { ok: true, help: false, command: { kind, ...base } };
-  if (kind === "devices-rename") {
-    const validated = validateDeviceName(rest[0]);
-    if (!validated.ok) return usageError(validated.error);
-    return { ok: true, help: false, command: { kind, ...base, name: validated.name } };
-  }
-  return {
-    ok: true,
-    help: false,
-    command: {
-      kind,
-      ...base,
-      deviceId: rest[0],
-      adminTokenFile: parsed["admin-token-file"] as string | undefined,
-    },
-  };
-}
-
-function parseExportCommand(
-  _kind: CliCommand["kind"],
-  rest: string[],
-  parsed: Record<string, unknown>,
-  base: { stateDir: string; twinDir: string; verbose: boolean },
-): ParsedCliArgs {
-  return {
-    ok: true,
-    help: false,
-    command: {
-      kind: "export",
-      ...base,
-      target: rest[0],
-      passphraseFile: parsed["passphrase-file"] as string | undefined,
-    },
-  };
-}
-
 type ArgsParser = (
   kind: CliCommand["kind"],
   rest: string[],
   parsed: Record<string, unknown>,
   base: { stateDir: string; twinDir: string; verbose: boolean },
-) => ParsedCliArgs;
+) => CliCommand | string;
 
 const PARSERS: Partial<Record<CliCommand["kind"], ArgsParser>> = {
   devices: parseDevicesCommand as ArgsParser,
   "devices-rename": parseDevicesCommand as ArgsParser,
   "devices-revoke": parseDevicesCommand as ArgsParser,
   export: parseExportCommand,
+  history: parseHistoryCommand as ArgsParser,
+  show: parseHistoryCommand as ArgsParser,
+  restore: parseHistoryCommand as ArgsParser,
+  create: parseVaultCommand as ArgsParser,
+  vaults: parseVaultCommand as ArgsParser,
+  "vault-rename": parseVaultCommand as ArgsParser,
+  server: parseVaultCommand as ArgsParser,
+  lock: parseVaultCommand as ArgsParser,
 };
 
 function buildCommand(
@@ -305,9 +284,9 @@ function buildCommand(
   base: { stateDir: string; twinDir: string; verbose: boolean },
 ): ParsedCliArgs {
   const parser = PARSERS[kind];
-  if (parser) return parser(kind, rest, parsed, base);
-  if (POSITIONALS[kind]) {
-    return parseHistoryCommand(kind as "history" | "show" | "restore", rest, parsed, base);
+  if (parser) {
+    const command = parser(kind, rest, parsed, base);
+    return typeof command === "string" ? usageError(command) : { ok: true, help: false, command };
   }
   if (kind === "join") {
     const serverUrl = parsed.server as string | undefined;

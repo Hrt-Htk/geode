@@ -6,6 +6,7 @@ import {
   renameDeviceSelf,
   revokeDevice,
 } from "../plugin/plumbing/provisioning-client.ts";
+import { validateDeviceName } from "../plugin/ui/device-name.ts";
 import { deviceSyncStatus } from "../plugin/ui/device-status.ts";
 import {
   type BaseCmd,
@@ -24,6 +25,26 @@ export type DevicesCmd =
     deviceId: string;
     adminTokenFile?: string;
   });
+
+export function parseDevicesCommand(
+  kind: DevicesCmd["kind"],
+  rest: string[],
+  parsed: Record<string, unknown>,
+  base: BaseCmd,
+): DevicesCmd | string {
+  if (kind === "devices") return { kind, ...base };
+  if (kind === "devices-rename") {
+    const validated = validateDeviceName(rest[0]);
+    if (!validated.ok) return validated.error;
+    return { kind, ...base, name: validated.name };
+  }
+  return {
+    kind,
+    ...base,
+    deviceId: rest[0],
+    adminTokenFile: parsed["admin-token-file"] as string | undefined,
+  };
+}
 
 export async function runDevicesList(
   cmd: DevicesCmd & { kind: "devices" },

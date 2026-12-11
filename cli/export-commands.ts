@@ -2,6 +2,7 @@
 
 import { formatError } from "../plugin/plumbing/log.ts";
 import { exportDecryptedVault } from "../plugin/sync/recovery.ts";
+import type { CliCommand } from "./commands.ts";
 import { DiskVault } from "./disk-vault.ts";
 import { type BaseCmd, type CliIo, resolveReadContext } from "./runtime.ts";
 
@@ -10,6 +11,20 @@ export type ExportCmd = BaseCmd & {
   target: string;
   passphraseFile?: string;
 };
+
+export function parseExportCommand(
+  _kind: CliCommand["kind"],
+  rest: string[],
+  parsed: Record<string, unknown>,
+  base: BaseCmd,
+): ExportCmd {
+  return {
+    kind: "export",
+    ...base,
+    target: rest[0],
+    passphraseFile: parsed["passphrase-file"] as string | undefined,
+  };
+}
 
 const isMissing = (error: unknown) => error instanceof Deno.errors.NotFound;
 

@@ -576,3 +576,134 @@ Deno.test("cli-args - parses the devices family and rejects bad names, ids and f
     if (!res.ok) assertEquals(res.exitCode, 64);
   }
 });
+
+Deno.test("cli-args - parses create with name, device, strength and secret files", () => {
+  const res = parseCliArgs(
+    [
+      "create",
+      "--server=https://sync.example.com",
+      "--name",
+      "Fresh Vault",
+      "--device",
+      "twin-box",
+      "--strength",
+      "lower",
+      "--admin-token-file",
+      "/tmp/t",
+      "--passphrase-file=/tmp/p",
+    ],
+    makeEnv(),
+  );
+  assertEquals(res, {
+    ok: true,
+    help: false,
+    command: {
+      kind: "create",
+      serverUrl: "https://sync.example.com",
+      vaultName: "Fresh Vault",
+      deviceName: "twin-box",
+      strength: "lower",
+      adminTokenFile: "/tmp/t",
+      passphraseFile: "/tmp/p",
+      stateDir: defaultStateDir(),
+      twinDir: ".",
+      verbose: false,
+    },
+  });
+
+  const bare = parseCliArgs(["create", "--server", "https://x", "--name", "V"], makeEnv());
+  assertEquals(bare.ok, true);
+  if (bare.ok && !bare.help && bare.command.kind === "create") {
+    assertEquals(bare.command.strength, "standard");
+    assertEquals(bare.command.deviceName, undefined);
+    assertEquals(bare.command.adminTokenFile, undefined);
+    assertEquals(bare.command.passphraseFile, undefined);
+  }
+});
+
+Deno.test("cli-args - rejects bad create usage with 64", () => {
+  for (
+    const argv of [
+      ["create"],
+      ["create", "--server", "https://x"],
+      ["create", "--name", "V"],
+      ["create", "--server", "https://x", "--name", ""],
+      ["create", "--server", "https://x", "--name", "x".repeat(65)],
+      ["create", "--server", "https://x", "--name", "V", "--device", "x".repeat(65)],
+      ["create", "--server", "https://x", "--name", "V", "--strength", "max"],
+      ["create", "--server", "https://x", "--name", "V", "extra"],
+      ["create", "--server", "https://x", "--name", "V", "--passphrase", "secret"],
+      ["create", "--server", "https://x", "--name", "V", "--vault", "v"],
+    ]
+  ) {
+    const res = parseCliArgs(argv, makeEnv());
+    assertEquals(res.ok, false, `expected failure for ${JSON.stringify(argv)}`);
+    if (!res.ok) assertEquals(res.exitCode, 64);
+  }
+});
+
+Deno.test("cli-args - parses vaults, vault rename, server and lock", () => {
+  const list = parseCliArgs(
+    ["vaults", "--server", "https://x", "--admin-token-file", "/tmp/t"],
+    makeEnv(),
+  );
+  assertEquals(list.ok, true);
+  if (list.ok && !list.help && list.command.kind === "vaults") {
+    assertEquals(list.command.serverUrl, "https://x");
+    assertEquals(list.command.adminTokenFile, "/tmp/t");
+  }
+
+  const plain = parseCliArgs(["vaults"], makeEnv());
+  assertEquals(plain.ok, true);
+  if (plain.ok && !plain.help && plain.command.kind === "vaults") {
+    assertEquals(plain.command.serverUrl, undefined);
+    assertEquals(plain.command.adminTokenFile, undefined);
+  }
+
+  const rename = parseCliArgs(["vault", "rename", "  Renamed Vault  "], makeEnv());
+  assertEquals(rename.ok, true);
+  if (rename.ok && !rename.help && rename.command.kind === "vault-rename") {
+    assertEquals(rename.command.name, "Renamed Vault");
+  }
+
+  const server = parseCliArgs(["server", "https://sync.example.com"], makeEnv());
+  assertEquals(server.ok, true);
+  if (server.ok && !server.help && server.command.kind === "server") {
+    assertEquals(server.command.url, "https://sync.example.com");
+  }
+
+  const lock = parseCliArgs(["lock"], makeEnv());
+  assertEquals(lock, {
+    ok: true,
+    help: false,
+    command: { kind: "lock", stateDir: defaultStateDir(), twinDir: ".", verbose: false },
+  });
+});
+
+Deno.test("cli-args - rejects bad vaults, vault, server and lock usage with 64", () => {
+  for (
+    const argv of [
+      ["vaults", "extra"],
+      ["vaults", "rename", "X"],
+      ["vaults", "--passphrase-file", "/tmp/p"],
+      ["vaults", "--admin-token", "tok"],
+      ["vault"],
+      ["vault", "bogus"],
+      ["vault", "rename"],
+      ["vault", "rename", ""],
+      ["vault", "rename", "x".repeat(65)],
+      ["vault", "rename", "a", "b"],
+      ["server"],
+      ["server", "a", "b"],
+      ["server", "ftp://x"],
+      ["server", ""],
+      ["server", "https://x", "--passphrase-file", "/tmp/p"],
+      ["lock", "extra"],
+      ["lock", "--passphrase-file", "/tmp/p"],
+    ]
+  ) {
+    const res = parseCliArgs(argv, makeEnv());
+    assertEquals(res.ok, false, `expected failure for ${JSON.stringify(argv)}`);
+    if (!res.ok) assertEquals(res.exitCode, 64);
+  }
+});
