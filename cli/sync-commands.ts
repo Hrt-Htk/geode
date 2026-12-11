@@ -23,37 +23,61 @@ function subscribeFailureLogs(io: CliIo, onFail: () => void): () => void {
   });
 }
 
+async function runReconcilePass(
+  host: HeadlessHost,
+  outcome: ReturnType<typeof createSettler<number>>,
+  setOnClean: (fn: (() => void) | null) => void,
+  io: CliIo,
+): Promise<number> {
+  const clean = createSettler<number>();
+  let armed = false;
+  setOnClean(() => {
+    if (armed) clean.settle(0);
+  });
+  try {
+    await Promise.race([host.syncManager!.reconcileNow(), outcome.promise]);
+    if (outcome.isSettled()) return await outcome.promise;
+    const dropped = host.syncManager?.getDroppedCount() ?? 0;
+    if (dropped > 0) {
+      io.stderr(
+        `sync failed: ${dropped} dropped (rerun geode sync or restart geode sync --watch)\n`,
+      );
+      return 1;
+    }
+    if ((host.syncManager?.getPendingOps().length ?? 0) === 0 && host.transport?.isLive()) {
+      return 0;
+    }
+    armed = true;
+    return await Promise.race([clean.promise, outcome.promise]);
+  } finally {
+    setOnClean(null);
+  }
+}
+
 async function finishAfterReconcile(
   host: HeadlessHost,
   outcome: ReturnType<typeof createSettler<number>>,
-  armClean: () => void,
-  onSuccess: () => void,
+  setOnClean: (fn: (() => void) | null) => void,
   io: CliIo,
 ): Promise<number> {
-  await Promise.race([host.syncManager!.reconcileNow(), outcome.promise]);
-  if (outcome.isSettled()) return await outcome.promise;
-  const dropped = host.syncManager?.getDroppedCount() ?? 0;
-  if (dropped > 0) {
-    io.stderr(`sync failed: ${dropped} dropped (rerun geode sync or restart geode sync --watch)\n`);
-    return 1;
+  const conflictsBefore = host.syncManager?.getConflictCount() ?? 0;
+  const code = await runReconcilePass(host, outcome, setOnClean, io);
+  if (code !== 0) return code;
+  if ((host.syncManager?.getConflictCount() ?? 0) > conflictsBefore) {
+    return await runReconcilePass(host, outcome, setOnClean, io);
   }
-  if ((host.syncManager?.getPendingOps().length ?? 0) === 0 && host.transport?.isLive()) {
-    onSuccess();
-    return 0;
-  }
-  armClean();
-  return await outcome.promise;
+  return 0;
 }
 
-export function runSyncOnePass(
-  cmd: BaseCmd & { watch: boolean; timeoutSec: number; passphraseFile?: string },
+export function withSyncedHost(
+  cmd: BaseCmd & { timeoutSec?: number; passphraseFile?: string },
   io: CliIo,
+  onClean: (host: HeadlessHost) => Promise<number> | number,
 ): Promise<number> {
+  const timeoutSec = cmd.timeoutSec ?? DEFAULT_TIMEOUT_SEC;
   const outcome = createSettler<number>();
   const started = createSettler<void>();
-  let cleanArmed = false;
-  let hostRef: HeadlessHost | null = null;
-  const printClean = () => io.stdout(`Sync clean (seq ${hostRef?.state?.getSyncCursor() ?? 0})\n`);
+  let onCleanHit: (() => void) | null = null;
   const unsub = subscribeFailureLogs(io, () => outcome.settle(1));
   const events: HeadlessHostEvents = {
     onStop: (reason) => {
@@ -61,19 +85,14 @@ export function runSyncOnePass(
       outcome.settle(78);
     },
     onReconcilerStarted: () => started.settle(),
-    onClean: () => {
-      if (!cleanArmed) return;
-      printClean();
-      outcome.settle(0);
-    },
+    onClean: () => onCleanHit?.(),
   };
   return withHost(cmd, io, async (host) => {
-    hostRef = host;
     const timer = setTimeout(() => {
       const dropped = host.syncManager?.getDroppedCount() ?? 0;
-      io.stderr(`sync timed out after ${cmd.timeoutSec}s (dropped: ${dropped})\n`);
+      io.stderr(`sync timed out after ${timeoutSec}s (dropped: ${dropped})\n`);
       outcome.settle(1);
-    }, cmd.timeoutSec * 1000);
+    }, timeoutSec * 1000);
     try {
       const stopCode = await prepareSyncHost(host, cmd.passphraseFile, true, io);
       if (stopCode !== null) return stopCode;
@@ -83,15 +102,17 @@ export function runSyncOnePass(
         io.stderr("re-key in progress, retry later\n");
         return 1;
       }
-      return await finishAfterReconcile(
+      const code = await finishAfterReconcile(
         host,
         outcome,
-        () => {
-          cleanArmed = true;
+        (fn) => {
+          onCleanHit = fn;
         },
-        printClean,
         io,
       );
+      clearTimeout(timer);
+      if (code !== 0) return code;
+      return await onClean(host);
     } catch (error) {
       io.stderr(`sync failed: ${formatError(error)}\n`);
       return 1;
@@ -100,6 +121,16 @@ export function runSyncOnePass(
       unsub();
     }
   }, events);
+}
+
+export function runSyncOnePass(
+  cmd: BaseCmd & { watch: boolean; timeoutSec: number; passphraseFile?: string },
+  io: CliIo,
+): Promise<number> {
+  return withSyncedHost(cmd, io, (host) => {
+    io.stdout(`Sync clean (seq ${host.state?.getSyncCursor() ?? 0})\n`);
+    return 0;
+  });
 }
 
 export function runSyncWatch(
@@ -169,20 +200,15 @@ export function runHoldsResolve(
 ): Promise<number> {
   const outcome = createSettler<number>();
   let holdCleared = false;
-  let cleanArmed = false;
+  let onCleanHit: (() => void) | null = null;
   let summary = "";
-  const printSummary = () => io.stdout(`${summary}\n`);
   const unsub = subscribeFailureLogs(io, () => outcome.settle(1));
   const events: HeadlessHostEvents = {
     onStop: (reason) => {
       if (reason === "mass-delete-hold" && !holdCleared) return;
       outcome.settle(78);
     },
-    onClean: () => {
-      if (!cleanArmed) return;
-      printSummary();
-      outcome.settle(0);
-    },
+    onClean: () => onCleanHit?.(),
   };
   return withHost(cmd, io, async (host) => {
     const timer = setTimeout(() => {
@@ -204,15 +230,16 @@ export function runHoldsResolve(
       summary = `Resolved hold: restored ${hold.files.length - deleted}, deleted ${deleted}`;
       await host.syncManager!.resolveMassDeleteHold(deletePaths);
       holdCleared = true;
-      return await finishAfterReconcile(
+      const code = await finishAfterReconcile(
         host,
         outcome,
-        () => {
-          cleanArmed = true;
+        (fn) => {
+          onCleanHit = fn;
         },
-        printSummary,
         io,
       );
+      if (code === 0) io.stdout(`${summary}\n`);
+      return code;
     } catch (error) {
       const msg = formatError(error);
       io.stderr(`holds resolve failed: ${msg}\n`);

@@ -4,6 +4,7 @@
 // lean.
 
 import { App } from "obsidian";
+import { resolveConflictRow } from "../plumbing/conflict-actions.ts";
 import { StateDB } from "../plumbing/state.ts";
 import { VaultKeys } from "../../core/crypto.ts";
 import { Transport } from "../sync/transport.ts";
@@ -12,14 +13,8 @@ import { withTimeout } from "../plumbing/timeout.ts";
 import { buildConflictRows, type ConflictRow, enrichConflictRow } from "../sync/conflict-list.ts";
 import { deviceNameMap } from "../plumbing/provisioning-client.ts";
 import type { ActivityEntry, ActivityInput } from "../sync/activity-log.ts";
-import {
-  assertStillSameContent,
-  executeResolution,
-  planResolution,
-  type ResolutionAction,
-} from "../sync/conflict-resolve.ts";
+import type { ResolutionAction } from "../sync/conflict-resolve.ts";
 import { ConflictsModal } from "./conflicts-modal.ts";
-import { resolutionWords } from "./conflict-review-view.ts";
 
 /** The slice of the plugin the conflicts wiring needs (structural). */
 export type ConflictsHost = {
@@ -108,7 +103,7 @@ function statAdapter(app: App) {
 
 // One activity line per resolution; the count update rides on the commit
 // queue's conflict-file-deleted hook.
-async function resolveConflict(
+function resolveConflict(
   host: ConflictsHost,
   row: ConflictRow,
   action: ResolutionAction,
@@ -117,10 +112,7 @@ async function resolveConflict(
   transport: Transport,
   adapter: ReturnType<typeof statAdapter>,
 ): Promise<string | null> {
-  // Remove conflict is the one action that deletes content without writing it
-  // over: re-read both sides, since the row was built when the list opened.
-  if (action === "remove-conflict") await assertStillSameContent(row, adapter.readBinary);
-  const keptPath = await executeResolution(planResolution(row, action), {
+  return resolveConflictRow(row, action, {
     vault: { adapter },
     state,
     keys,
@@ -128,11 +120,6 @@ async function resolveConflict(
     onConflict: (path, head) => host.syncManager?.handleConflict(path, head) ?? Promise.resolve(),
     onConflictFileDeleted: (path) => host.syncManager?.onConflictFileDeleted(path),
     deviceName: host.pluginSettings.deviceName,
+    recordActivity: (input) => host.activity?.record(input),
   });
-  host.activity?.record({
-    path: row.path,
-    kind: "resolved",
-    label: resolutionWords(row, action),
-  });
-  return keptPath;
 }

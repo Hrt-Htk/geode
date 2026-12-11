@@ -19,13 +19,12 @@ import {
   readOptionalTextSync,
   STATUS_FILE,
 } from "./host.ts";
+import { normDir } from "./runtime.ts";
 
 export interface InspectIo {
   stdout: (text: string) => void;
   stderr: (text: string) => void;
 }
-
-const normDir = (dir: string) => dir.replace(/\/+$/, "") || "/";
 
 function isDaemonRunning(stateDir: string): boolean {
   try {

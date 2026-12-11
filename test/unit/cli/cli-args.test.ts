@@ -887,3 +887,60 @@ Deno.test("cli-args - rejects invalid config keys, bounds, scopes and flags with
     if (!res.ok) assertEquals(res.exitCode, 64);
   }
 });
+
+Deno.test("cli-args - parses conflicts and conflicts resolve <path> <action>", () => {
+  const list = parseCliArgs(["conflicts", "--twin", "/tmp/t"], makeEnv());
+  assertEquals(list, {
+    ok: true,
+    help: false,
+    command: { kind: "conflicts", stateDir: defaultStateDir(), twinDir: "/tmp/t", verbose: false },
+  });
+
+  for (const action of ["keep-original", "keep-conflict", "keep-both", "remove"] as const) {
+    const res = parseCliArgs(
+      [
+        "conflicts",
+        "resolve",
+        "notes/a (conflict Laptop 2026-10-12 140205).md",
+        action,
+        "--passphrase-file",
+        "/tmp/p",
+      ],
+      makeEnv(),
+    );
+    assertEquals(res, {
+      ok: true,
+      help: false,
+      command: {
+        kind: "conflicts-resolve",
+        stateDir: defaultStateDir(),
+        twinDir: ".",
+        verbose: false,
+        conflictPath: "notes/a (conflict Laptop 2026-10-12 140205).md",
+        action,
+        passphraseFile: "/tmp/p",
+      },
+    });
+  }
+});
+
+Deno.test("cli-args - rejects malformed conflicts usage with 64", () => {
+  for (
+    const argv of [
+      ["conflicts", "extra"],
+      ["conflicts", "--passphrase-file", "/tmp/p"],
+      ["conflicts", "--all"],
+      ["conflicts", "resolve"],
+      ["conflicts", "resolve", "a.md"],
+      ["conflicts", "resolve", "a.md", "keep-original", "extra"],
+      ["conflicts", "resolve", "a.md", "bogus"],
+      ["conflicts", "resolve", "a.md", "--keep-original"],
+      ["conflicts", "resolve", "../escape.md", "keep-original"],
+      ["conflicts", "resolve", "a.md", "keep-original", "--passphrase", "secret"],
+    ]
+  ) {
+    const res = parseCliArgs(argv, makeEnv());
+    assertEquals(res.ok, false, `expected failure for ${JSON.stringify(argv)}`);
+    if (!res.ok) assertEquals(res.exitCode, 64);
+  }
+});

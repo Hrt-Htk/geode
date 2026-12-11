@@ -6,6 +6,7 @@ import { isConfigured } from "../plugin/plumbing/settings-types.ts";
 import { leaveVault } from "../plugin/plumbing/vault-lock.ts";
 import { joinWithAdminFlow } from "../plugin/sync/flows.ts";
 import { rejoinResultText } from "../plugin/ui/setup-wizard-logic.ts";
+import { type ConflictsCmd, runConflictsList, runConflictsResolve } from "./conflicts-commands.ts";
 import { runPause, runResume, runResync } from "./control-commands.ts";
 import {
   type HistoryCmd,
@@ -88,7 +89,8 @@ export type CliCommand =
   | TrashCmd
   | DevicesCmd
   | VaultCmd
-  | ConfigCmd;
+  | ConfigCmd
+  | ConflictsCmd;
 
 function runJoin(cmd: Extract<CliCommand, { kind: "join" }>, io: CliIo): Promise<number> {
   return withHost(cmd, io, async (host) => {
@@ -185,6 +187,8 @@ const RUNNERS: { [K in CliCommand["kind"]]: RunnerOf<K> } = {
   logs: (cmd, io) => Promise.resolve(runLogs(cmd.stateDir, io)),
   holds: (cmd, io) => Promise.resolve(runHolds(cmd.stateDir, io)),
   "holds-resolve": runHoldsResolve,
+  conflicts: runConflictsList,
+  "conflicts-resolve": runConflictsResolve,
   history: runHistory,
   show: runShow,
   restore: runRestore,
