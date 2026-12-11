@@ -14,6 +14,12 @@ import {
   runShow,
   type SeqCmd,
 } from "./history-commands.ts";
+import {
+  type DevicesCmd,
+  runDevicesList,
+  runDevicesRename,
+  runDevicesRevoke,
+} from "./device-commands.ts";
 import { runActivity, runHolds, runLogs, runStatus } from "./inspect.ts";
 import { readSecretFile } from "./host.ts";
 import { type BaseCmd, type CliIo, readAdminToken, unlockHeadless, withHost } from "./runtime.ts";
@@ -57,7 +63,8 @@ export type CliCommand =
   | (BaseCmd & { kind: "logs" })
   | (BaseCmd & { kind: "holds" })
   | (BaseCmd & { kind: "holds-resolve"; passphraseFile?: string; mode: HoldsResolveMode })
-  | TrashCmd;
+  | TrashCmd
+  | DevicesCmd;
 
 function runJoin(cmd: Extract<CliCommand, { kind: "join" }>, io: CliIo): Promise<number> {
   return withHost(cmd, io, async (host) => {
@@ -161,6 +168,9 @@ const RUNNERS: { [K in CliCommand["kind"]]: RunnerOf<K> } = {
   "trash-restore": runTrashRestore,
   "trash-purge": runTrashPurge,
   "trash-retention": runTrashRetention,
+  devices: runDevicesList,
+  "devices-rename": runDevicesRename,
+  "devices-revoke": runDevicesRevoke,
 };
 
 export function runCliCommand(cmd: CliCommand, io: CliIo): Promise<number> {

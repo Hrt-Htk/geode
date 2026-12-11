@@ -20,6 +20,8 @@ export type BaseCmd = { stateDir: string; twinDir: string; verbose: boolean };
 
 const normDir = (dir: string) => dir.replace(/\/+$/, "") || "/";
 
+export const sanitize = (s: string) => s.replace(/[\t\r\n]/g, " ");
+
 export type ReadContext = {
   settings: PluginSettings;
   keys: VaultKeys;

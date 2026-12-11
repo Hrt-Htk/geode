@@ -4,7 +4,9 @@ import { parseArgs } from "@std/cli/parse-args";
 import { promptSecret } from "@std/cli/prompt-secret";
 import { setDebugEnabled } from "../core/log.ts";
 import { subscribeLog } from "../plugin/plumbing/log.ts";
+import { validateDeviceName } from "../plugin/ui/device-name.ts";
 import { type CliCommand, type CliIo, type HoldsResolveMode, runCliCommand } from "./commands.ts";
+import { type DevicesCmd } from "./device-commands.ts";
 import { defaultStateDir } from "./host.ts";
 import { parseTrashCommand, type TrashKind, validateVaultPath } from "./trash-parse.ts";
 
@@ -33,6 +35,9 @@ Commands:
   trash restore   Restore trashed files (<path>... or --all)
   trash purge     Purge trashed files (<path>..., --expired or --all)
   trash retention Print retention, or set days (takes daemon.lock to set)
+  devices         List the vault's devices as TSV (lock-free)
+  devices rename  Rename this device (takes daemon.lock)
+  devices revoke  Revoke a device with the admin token
 
 Global options:
   --state-dir <dir>  Override state dir (or GEODE_STATE_DIR)
@@ -94,6 +99,9 @@ const ALLOWED_FLAGS: Record<CliCommand["kind"], Set<string>> = {
     "expired",
   ]),
   "trash-retention": new Set(GLOBAL_FLAGS),
+  devices: new Set(GLOBAL_FLAGS),
+  "devices-rename": new Set(GLOBAL_FLAGS),
+  "devices-revoke": new Set([...GLOBAL_FLAGS, "admin-token-file"]),
 };
 
 /** Positional arguments per command: the rest of the argv before the flags. */
@@ -101,6 +109,9 @@ const POSITIONALS: Partial<Record<CliCommand["kind"], string[]>> = {
   history: ["<path>"],
   show: ["<path>", "<seq>"],
   restore: ["<path>", "<seq>"],
+  devices: [],
+  "devices-rename": ["<name>"],
+  "devices-revoke": ["<device-id>"],
 };
 
 /** Commands whose positionals are variadic or optional: the parser checks them. */
@@ -109,6 +120,12 @@ const VARIADIC_POSITIONALS = new Set<CliCommand["kind"]>([
   "trash-restore",
   "trash-purge",
   "trash-retention",
+]);
+
+const DEVICES_KINDS = new Set<CliCommand["kind"]>([
+  "devices",
+  "devices-rename",
+  "devices-revoke",
 ]);
 
 function checkPositionals(kind: CliCommand["kind"], rest: string[]): string | null {
@@ -161,6 +178,13 @@ function resolveCommandKind(pos: string[]): { kind: CliCommand["kind"]; rest: st
       return { kind: `trash-${sub}`, rest: pos.slice(2) };
     }
     return { kind: "trash", rest: pos.slice(1) };
+  }
+  if (pos[0] === "devices") {
+    const sub = pos[1];
+    if (sub === "rename" || sub === "revoke") {
+      return { kind: `devices-${sub}`, rest: pos.slice(2) };
+    }
+    return { kind: "devices", rest: pos.slice(1) };
   }
   const kind = pos[0] as CliCommand["kind"];
   if (SINGLE_WORD_COMMANDS.has(kind)) return { kind, rest: pos.slice(1) };
@@ -220,12 +244,39 @@ function parseHistoryCommand(
   return { ok: true, help: false, command: { kind, ...base, path, seq, passphraseFile } };
 }
 
+function parseDevicesCommand(
+  kind: DevicesCmd["kind"],
+  rest: string[],
+  parsed: Record<string, unknown>,
+  base: { stateDir: string; twinDir: string; verbose: boolean },
+): ParsedCliArgs {
+  if (kind === "devices") return { ok: true, help: false, command: { kind, ...base } };
+  if (kind === "devices-rename") {
+    const validated = validateDeviceName(rest[0]);
+    if (!validated.ok) return usageError(validated.error);
+    return { ok: true, help: false, command: { kind, ...base, name: validated.name } };
+  }
+  return {
+    ok: true,
+    help: false,
+    command: {
+      kind,
+      ...base,
+      deviceId: rest[0],
+      adminTokenFile: parsed["admin-token-file"] as string | undefined,
+    },
+  };
+}
+
 function buildCommand(
   kind: CliCommand["kind"],
   rest: string[],
   parsed: Record<string, unknown>,
   base: { stateDir: string; twinDir: string; verbose: boolean },
 ): ParsedCliArgs {
+  if (DEVICES_KINDS.has(kind)) {
+    return parseDevicesCommand(kind as DevicesCmd["kind"], rest, parsed, base);
+  }
   if (POSITIONALS[kind]) {
     return parseHistoryCommand(kind as "history" | "show" | "restore", rest, parsed, base);
   }
