@@ -45,6 +45,7 @@ import {
   runTrashRestore,
   runTrashRetention,
 } from "./trash-commands.ts";
+import { runUpdateRun, runUpdateStatus, type UpdateCmd } from "./update-commands.ts";
 import type { TrashCmd } from "./trash-parse.ts";
 import {
   runCreate,
@@ -90,7 +91,8 @@ export type CliCommand =
   | DevicesCmd
   | VaultCmd
   | ConfigCmd
-  | ConflictsCmd;
+  | ConflictsCmd
+  | UpdateCmd;
 
 function runJoin(cmd: Extract<CliCommand, { kind: "join" }>, io: CliIo): Promise<number> {
   return withHost(cmd, io, async (host) => {
@@ -210,6 +212,8 @@ const RUNNERS: { [K in CliCommand["kind"]]: RunnerOf<K> } = {
   "config-set": runConfigSet,
   "config-include": runConfigScope,
   "config-exclude": runConfigScope,
+  update: runUpdateStatus,
+  "update-run": runUpdateRun,
 };
 
 export function runCliCommand(cmd: CliCommand, io: CliIo): Promise<number> {

@@ -1,17 +1,12 @@
 import { App, Notice } from "obsidian";
 import type { PluginSettings } from "../plumbing/settings-types.ts";
-import {
-  fetchServerVersion,
-  fetchUpdateStatus,
-  requestServerUpdate,
-} from "../plumbing/update-client.ts";
+import { type ServerUpdateRunHandle, startServerUpdate } from "../plumbing/server-update-run.ts";
+import { fetchUpdateStatus } from "../plumbing/update-client.ts";
 import { isAdminAuthFailure } from "../plumbing/errors.ts";
 import { formatError, log } from "../plumbing/log.ts";
-import { windowGlobal } from "../plumbing/window.ts";
 import { withAdminToken } from "./admin-token-modal.ts";
 import { ServerUpdateModal } from "./server-update-modal.ts";
 import {
-  freshResult,
   INITIAL_FAILURE_STATE,
   noteJobStatus,
   noteUpdateFailure,
@@ -25,14 +20,9 @@ import {
   UPDATE_NOTICE,
   UPDATE_TOKEN_MESSAGE,
   UPDATE_TOKEN_TITLE,
-  updateExpired,
   type UpdateFailureState,
   type UpdateOutcome,
-  updateOutcome,
 } from "./server-update-logic.ts";
-
-/** Two seconds: the job takes seconds to minutes and every poll is two tiny reads. */
-const POLL_MS = 2_000;
 
 export type ServerUpdateState =
   | { kind: "idle" }
@@ -61,10 +51,7 @@ export class ServerUpdate {
   jobInstalled: boolean | null = null;
   private failure: UpdateFailureState = INITIAL_FAILURE_STATE;
   private modal: ServerUpdateModal | null = null;
-  private timer: number | null = null;
-  private requestEpoch = 0;
-  private postedAt = 0;
-  private lastResultAt = 0;
+  private runHandle: ServerUpdateRunHandle | null = null;
 
   constructor(private host: ServerUpdateHost) {}
 
@@ -164,23 +151,35 @@ export class ServerUpdate {
       .catch(() => new Notice("Copy failed."));
   }
 
-  /** Plugin unload: the run belongs to the session, so its timer and dialog go with it. */
+  /** Plugin unload: the run belongs to the session, so its polling and dialog go with it. */
   dispose(): void {
-    if (this.timer !== null) windowGlobal.clearTimeout(this.timer);
-    this.timer = null;
+    this.runHandle?.cancel();
+    this.runHandle = null;
     this.modal?.close();
     this.modal = null;
-    // A poll already awaiting its reads belongs to the session this unload ends.
+    // A tick already awaiting its reads belongs to the session this unload ends.
     this.state = { kind: "idle" };
   }
 
   private async run(adminToken: string): Promise<void> {
-    this.requestEpoch = 0;
     this.state = { kind: "running" };
     this.openModal();
-    let epoch: number;
+    const { serverUrl, deviceToken } = this.host.settings();
+    let handle: ServerUpdateRunHandle;
     try {
-      epoch = (await requestServerUpdate(this.host.settings().serverUrl, adminToken)).epoch;
+      handle = await startServerUpdate({
+        serverUrl,
+        deviceToken,
+        adminToken,
+        onTick: (tick) => {
+          if (tick.status?.result) {
+            this.failure = {
+              ...this.failure,
+              lastResultEpoch: Math.max(this.failure.lastResultEpoch, tick.status.result.epoch),
+            };
+          }
+        },
+      });
     } catch (e) {
       // A rotated admin token answers 401: drop it and ask again rather than ending the run.
       if (isAdminAuthFailure(e)) {
@@ -190,61 +189,36 @@ export class ServerUpdate {
         return;
       }
       log.warn("server update request failed", { error: formatError(e) });
-      this.finish(notRun());
+      this.finish(notRun(), 0);
       return;
     }
-    this.requestEpoch = epoch;
-    this.postedAt = Date.now();
-    this.lastResultAt = this.postedAt;
-    this.schedulePoll();
-  }
-
-  private schedulePoll(): void {
-    this.timer = windowGlobal.setTimeout(() => void this.poll(), POLL_MS);
-  }
-
-  /** One tick: the job's state, the server's version, then the result, a deadline, or another tick. */
-  private async poll(): Promise<void> {
-    this.timer = null;
-    if (this.state.kind !== "running") return;
-    const { serverUrl, deviceToken } = this.host.settings();
-    // Both tolerate the restart: a failed read is one missed tick, not an error.
-    const status = await fetchUpdateStatus(serverUrl, deviceToken).catch(() => null);
-    const version = await fetchServerVersion(serverUrl).catch(() => null);
-    // An unload or a reopened run during those reads ends the run this tick belongs to.
-    if (this.state.kind !== "running") return;
-    if (status?.result) {
-      this.failure = {
-        ...this.failure,
-        lastResultEpoch: Math.max(this.failure.lastResultEpoch, status.result.epoch),
-      };
-    }
-    const result = freshResult(status, this.requestEpoch);
-    if (result !== null) this.lastResultAt = Date.now();
-    // The word is final, but the line names the version the server runs now: without one the
-    // tick waits, and the deadline below still ends the wait.
-    if (result !== null && result.word !== "running" && version !== null) {
-      this.finish(updateOutcome(result.word, version), result.word, result.epoch, version);
-      return;
-    }
-    const now = Date.now();
-    if (
-      updateExpired({ sincePostMs: now - this.postedAt, sinceResultMs: now - this.lastResultAt })
-    ) {
-      this.finish(notRun());
-      return;
-    }
-    this.schedulePoll();
+    this.runHandle = handle;
+    // A dispose during the POST await left nothing to cancel: end the run here instead of
+    // leaving it polling after the unload (the old poll() stopped at the next tick).
+    if (this.state.kind !== "running") handle.cancel();
+    void handle.done.then((result) => {
+      this.runHandle = null;
+      // A dispose during the run ended it; a newer one cannot start while this runs.
+      if (result === null || this.state.kind !== "running") return;
+      this.finish(
+        result.outcome,
+        result.requestEpoch,
+        result.word,
+        result.resultEpoch,
+        result.version,
+      );
+    });
   }
 
   private finish(
     outcome: UpdateOutcome,
+    requestEpoch: number,
     word?: string,
     resultEpoch?: number,
     version?: string,
   ): void {
     if (outcome.showCommand) {
-      this.failure = noteUpdateFailure(this.failure, this.requestEpoch);
+      this.failure = noteUpdateFailure(this.failure, requestEpoch);
     } else if (word === "updated" || word === "up-to-date") {
       this.failure = noteUpdateSuccess(this.failure, resultEpoch ?? 0);
     }

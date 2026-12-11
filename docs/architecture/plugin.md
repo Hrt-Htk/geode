@@ -674,7 +674,8 @@ rule. The wizard, the flows and the modal all go through it, so no caller re-der
 
 **Server update and version rows** (`ui/server-update.ts`, `ui/server-update-logic.ts` for the
 decisions, `ui/server-update-modal.ts` for the dialog, `ui/version-copy.ts` for blocked-session
-copy, `plumbing/update-client.ts` for the calls): Status always shows `Server version` (`X. Up to
+copy, `plumbing/update-client.ts` for the calls, `plumbing/server-update-run.ts` for the shared
+run/poll state machine the CLI's `geode update run` drives too): Status always shows `Server version` (`X. Up to
 date.`, `X. Update available.`, `X. Updating.`, `X. Last update failed.`, or `X. Too old for this
 plugin.`) and `Plugin version` below it. One accent `Update` button appears whenever the server is
 older and not refused, whether or not the host update job is installed (`server.md` §11): when the
@@ -821,7 +822,7 @@ retention floor (#677, `../ops/trash-soft-delete.md` §5).
 | `sync/commit.ts`, `path-lock.ts`, `rename-*.ts`, `parked-moves.ts` | outbound commits, one-writer-per-path, rename links |
 | `sync/history-*.ts`, `recovery.ts`, `rebuild-flow.ts`, `join-plan.ts`, `rejoin.ts`, `rekey-*.ts` | history, resync and rejoin rebuilds, join mode, rejoin backup, re-key |
 | `ui/` | settings tab + sections, status bar/menu, modals, views, the export flow (`export-vault.ts`) |
-| `ui/server-update*.ts`, `ui/version-copy.ts`, `plumbing/update-client.ts` | #44/#51: server update run, dialog, Server version row, blocked copy, HTTP calls |
+| `ui/server-update*.ts`, `ui/version-copy.ts`, `plumbing/update-client.ts`, `plumbing/server-update-run.ts` | #44/#51/#154: server update run (shared with the CLI), dialog, Server version row, blocked copy, HTTP calls |
 | `ui/plugin-releases.ts`, `ui/whats-new-view.ts`, `ui/release-check-logic.ts`, `plumbing/release-client.ts` | #93: startup GitHub release check, Plugin version row, What's new tab |
 
 ---

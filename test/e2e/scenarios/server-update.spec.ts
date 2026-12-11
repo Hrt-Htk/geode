@@ -262,6 +262,9 @@ test("server update: each result word ends the dialog, the token is asked once",
     await expect(row.locator(".setting-item-description")).toHaveText(
       `${SERVER_VERSION}. Last update failed.`,
     );
+    await o.win.locator(".vertical-tab-content").screenshot({
+      path: shotPath("44-E5-row-failed-desktop.png"),
+    });
 
     /* E6: a run that never happened, same command. */
     const notRun = await run("no-flock");
