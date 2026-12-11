@@ -5,12 +5,13 @@ import { trashHead } from "../../server/trash-db.ts";
 import { vaultRoutes } from "../../server/routes.ts";
 import {
   listTrash,
+  purgeAllTrash,
   purgeExpiredTrash,
   purgeTrashOne,
   restoreTrashAll,
   restoreTrashOne,
 } from "../../plugin/plumbing/trash-client.ts";
-import { assert, assertEquals } from "@std/assert";
+import { assert, assertEquals, assertRejects } from "@std/assert";
 import { makeTempDataDir, removeTempDir } from "../helpers/temp-dir.ts";
 import { serveOnPortZero } from "../helpers/port.ts";
 
@@ -182,6 +183,35 @@ Deno.test({
         "SELECT version FROM file_versions WHERE vault_id = ? AND path_hash = ? ORDER BY version",
       ).all(vaultId, pathHash) as Array<{ version: number }>;
       assertEquals(rows.map((row) => row.version), [2], "the saves are gone, the tombstone stays");
+    } finally {
+      db.close();
+      removeTempDir(dataDir);
+    }
+  },
+});
+
+Deno.test({
+  name:
+    "trash-client - purgeAllTrash erases every row with the admin token and refuses a device token",
+  async fn() {
+    const dataDir = makeTempDataDir();
+    const db = openDb(dataDir);
+    try {
+      const { vaultId, deviceId, token } = seedVaultDevice(db);
+      const encMeta = new Uint8Array(32);
+      for (const pathHash of ["d".repeat(64), "e".repeat(64)]) {
+        const seeded = insertVersion(db, vaultId, pathHash, 0, encMeta, [], false, deviceId);
+        assert(!("conflict" in seeded));
+        trashHead(db, vaultId, pathHash, 1, deviceId);
+      }
+
+      await withServer(db, dataDir, async (base) => {
+        await assertRejects(() => purgeAllTrash(base, vaultId, token), Error, "401");
+        const { purged } = await purgeAllTrash(base, vaultId, ADMIN_TOKEN);
+        assertEquals(purged, 2);
+        const { entries } = await listTrash(base, vaultId, token);
+        assertEquals(entries.length, 0);
+      });
     } finally {
       db.close();
       removeTempDir(dataDir);

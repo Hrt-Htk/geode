@@ -612,7 +612,7 @@ reuse the engine; user-facing flows that show notices live in `plugin/ui/`.
 | `sync/rekey-*.ts`, `plumbing/rekey-client.ts`, `rekey-cursor-store.ts` | resumable re-key worker (see `encryption-chunking.md` §1) |
 | `sync/mass-delete-hold.ts` | the #601 guard's thresholds, hold record and review |
 | `sync/activity-log.ts`, `backup-stamp.ts` | per-device activity feed; last-backup stamp |
-| `plumbing/trash-client.ts`, `ui/trash-*` | trash listing, restore, delete-forever (`../ops/trash-soft-delete.md`) |
+| `plumbing/trash-client.ts`, `ui/trash-*` | trash listing, restore, delete-forever; `plumbing/trash-client.ts` also owns the purge orchestration (`purgeTrashEntries`, `purgeAllTrash`) shared by `TrashModal` and the CLI (`../ops/trash-soft-delete.md`) |
 
 ---
 

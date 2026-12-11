@@ -16,7 +16,14 @@ import {
 } from "./history-commands.ts";
 import { runActivity, runHolds, runLogs, runStatus } from "./inspect.ts";
 import { readSecretFile } from "./host.ts";
-import { type BaseCmd, type CliIo, unlockHeadless, withHost } from "./runtime.ts";
+import { type BaseCmd, type CliIo, readAdminToken, unlockHeadless, withHost } from "./runtime.ts";
+import {
+  runTrashList,
+  runTrashPurge,
+  runTrashRestore,
+  runTrashRetention,
+} from "./trash-commands.ts";
+import type { TrashCmd } from "./trash-parse.ts";
 import {
   type HoldsResolveMode,
   runHoldsResolve,
@@ -49,7 +56,8 @@ export type CliCommand =
   | (BaseCmd & { kind: "activity" })
   | (BaseCmd & { kind: "logs" })
   | (BaseCmd & { kind: "holds" })
-  | (BaseCmd & { kind: "holds-resolve"; passphraseFile?: string; mode: HoldsResolveMode });
+  | (BaseCmd & { kind: "holds-resolve"; passphraseFile?: string; mode: HoldsResolveMode })
+  | TrashCmd;
 
 function runJoin(cmd: Extract<CliCommand, { kind: "join" }>, io: CliIo): Promise<number> {
   return withHost(cmd, io, async (host) => {
@@ -60,9 +68,7 @@ function runJoin(cmd: Extract<CliCommand, { kind: "join" }>, io: CliIo): Promise
         );
         return 1;
       }
-      const adminToken = cmd.adminTokenFile
-        ? await readSecretFile(cmd.adminTokenFile)
-        : (io.env.get("GEODE_ADMIN_TOKEN") || io.promptSecret("Admin token: "));
+      const adminToken = await readAdminToken(cmd.adminTokenFile, io);
       const passphrase = cmd.passphraseFile
         ? await readSecretFile(cmd.passphraseFile)
         : io.promptSecret("Passphrase: ");
@@ -151,6 +157,10 @@ const RUNNERS: { [K in CliCommand["kind"]]: RunnerOf<K> } = {
   history: runHistory,
   show: runShow,
   restore: runRestore,
+  trash: runTrashList,
+  "trash-restore": runTrashRestore,
+  "trash-purge": runTrashPurge,
+  "trash-retention": runTrashRetention,
 };
 
 export function runCliCommand(cmd: CliCommand, io: CliIo): Promise<number> {

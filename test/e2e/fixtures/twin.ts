@@ -30,6 +30,7 @@ export type TwinInstance = {
   twinDir: string;
   stateDir: string;
   passphraseFile: string;
+  adminTokenFile: string;
   logMark: () => number;
   waitForScanAfterApply: (
     sinceIndex: number,
@@ -248,6 +249,7 @@ export async function launchTwin(opts: {
       twinDir,
       stateDir,
       passphraseFile,
+      adminTokenFile,
       logMark: () => stderrLog.length,
       waitForScanAfterApply: async (sinceIndex, applyMsg, timeoutMs = 30_000) => {
         await expect

@@ -1,6 +1,6 @@
 // #130: unit tests for CLI argument parsing and exit-64 validation.
 
-import { assertEquals } from "@std/assert";
+import { assert, assertEquals } from "@std/assert";
 import { defaultStateDir } from "../../../cli/host.ts";
 import { parseCliArgs } from "../../../cli/main.ts";
 
@@ -370,6 +370,103 @@ Deno.test("cli-args - parses activity and logs with global flags only and reject
       ["logs", "--level", "warn"],
       ["logs", "--limit", "10"],
       ["logs", "extra"],
+    ]
+  ) {
+    const res = parseCliArgs(argv, makeEnv());
+    assertEquals(res.ok, false, `expected failure for ${JSON.stringify(argv)}`);
+    if (!res.ok) assertEquals(res.exitCode, 64);
+  }
+});
+
+Deno.test("cli-args - parses trash list, restore, purge and retention", () => {
+  const list = parseCliArgs(["trash", "--passphrase-file", "/tmp/p"], makeEnv());
+  assertEquals(list, {
+    ok: true,
+    help: false,
+    command: {
+      kind: "trash",
+      stateDir: defaultStateDir(),
+      twinDir: ".",
+      verbose: false,
+      passphraseFile: "/tmp/p",
+    },
+  });
+
+  const restore = parseCliArgs(["trash", "restore", "notes/a.md", "notes/b.md"], makeEnv());
+  assertEquals(restore, {
+    ok: true,
+    help: false,
+    command: {
+      kind: "trash-restore",
+      stateDir: defaultStateDir(),
+      twinDir: ".",
+      verbose: false,
+      paths: ["notes/a.md", "notes/b.md"],
+      all: false,
+      passphraseFile: undefined,
+    },
+  });
+
+  const purge = parseCliArgs(
+    ["trash", "purge", "--all", "--admin-token-file", "/tmp/t"],
+    makeEnv(),
+  );
+  assertEquals(purge, {
+    ok: true,
+    help: false,
+    command: {
+      kind: "trash-purge",
+      stateDir: defaultStateDir(),
+      twinDir: ".",
+      verbose: false,
+      paths: [],
+      all: true,
+      expired: false,
+      adminTokenFile: "/tmp/t",
+      passphraseFile: undefined,
+    },
+  });
+
+  const retention = parseCliArgs(["trash", "retention", "45"], makeEnv());
+  assertEquals(retention, {
+    ok: true,
+    help: false,
+    command: {
+      kind: "trash-retention",
+      stateDir: defaultStateDir(),
+      twinDir: ".",
+      verbose: false,
+      days: 45,
+    },
+  });
+});
+
+Deno.test("cli-args - a trash path named twice is targeted once", () => {
+  for (const sub of ["restore", "purge"]) {
+    const res = parseCliArgs(["trash", sub, "a.md", "/a.md", "b.md", "a.md"], makeEnv());
+    assert(res.ok && !res.help && "paths" in res.command);
+    assertEquals(res.command.paths, ["a.md", "b.md"]);
+  }
+});
+
+Deno.test("cli-args - rejects malformed trash usage with 64", () => {
+  for (
+    const argv of [
+      ["trash", "show"],
+      ["trash", "extra"],
+      ["trash", "--expired"],
+      ["trash", "restore"],
+      ["trash", "restore", "--all", "a.md"],
+      ["trash", "restore", "../a.md"],
+      ["trash", "restore", "--admin-token-file", "/t"],
+      ["trash", "purge"],
+      ["trash", "purge", "--expired", "--all"],
+      ["trash", "purge", "a.md", "--all"],
+      ["trash", "purge", "--admin-token", "tok"],
+      ["trash", "retention", "0"],
+      ["trash", "retention", "abc"],
+      ["trash", "retention", "1", "2"],
+      ["trash", "retention", "--admin-token-file", "/t"],
     ]
   ) {
     const res = parseCliArgs(argv, makeEnv());
