@@ -106,7 +106,7 @@ It applies no scope filter: the reconciler already filters paths via `isSyncable
   and awaiting the watch loop and any in-flight scan; once stopped, the scan completion path never
   starts `pendingRerun`.
 
-## CLI commands (`cli/main.ts`, `cli/commands.ts`, `cli/runtime.ts`, `cli/sync-commands.ts`, `cli/control-commands.ts`, `cli/inspect.ts`, `cli/history-commands.ts`, `cli/trash-commands.ts`, `cli/trash-parse.ts`, `cli/device-commands.ts`, `cli/config-commands.ts`, `cli/export-commands.ts`, `cli/vault-commands.ts`)
+## CLI commands (`cli/main.ts`, `cli/commands.ts`, `cli/runtime.ts`, `cli/sync-commands.ts`, `cli/control-commands.ts`, `cli/inspect.ts`, `cli/conflicts-commands.ts`, `cli/history-commands.ts`, `cli/trash-commands.ts`, `cli/trash-parse.ts`, `cli/device-commands.ts`, `cli/config-commands.ts`, `cli/export-commands.ts`, `cli/vault-commands.ts`)
 
 Run via `deno task geode <command> [options]`. Global flags: `--state-dir <dir>` (precedence:
 `--state-dir` > `GEODE_STATE_DIR` > `defaultStateDir()`), `--twin <dir>` (precedence: `--twin` >
@@ -132,6 +132,8 @@ Secrets never go on argv: `--passphrase` and `--admin-token` fail with exit `64`
 | `logs` | Lock-free read of `recent-log.jsonl` (`parseLogJsonl`) formatted via `formatLogExport` (Copy-logs format); global flags only | `0` ok, `64` bad args, `1` I/O error |
 | `holds` | Lock-free read of `massDeleteHold` from `settings.json` (`cli/inspect.ts`) | `0` ok, `64` bad args, `1` error |
 | `holds resolve` | `--restore-all`, `--delete-all`, or repeatable `--delete <path>` via `SyncManager.resolveMassDeleteHold` | `0` ok, `64` bad args/path, `78` unconfigured/locked/paused, `1` error |
+| `conflicts` | Lock-free, keyless 7-column headerless TSV (`conflict_path<TAB>original_path<TAB>identical|different<TAB>original_device<TAB>original_time_iso<TAB>conflict_device<TAB>conflict_time_iso`, `-` when unknown) from tracked non-deleted `local-files.json` rows (`buildConflictRows`, `enrichConflictRow` under 2.5 s timeout, one `deviceNameMap` fetch; empty list makes zero HTTP calls). No `conflicts diff`: run `diff -u` on columns 2 and 1 | `0` ok, `64` bad args, `78` unconfigured, `1` missing conflict file under `--twin` / I/O error |
+| `conflicts resolve` | `<conflict-path> <keep-original|keep-conflict|keep-both|remove> [--passphrase-file <f>]`: takes `daemon.lock`, runs a clean one-pass sync (`withSyncedHost`), then delegates to `resolveConflictRow` (`plugin/plumbing/conflict-actions.ts`); refuses `keep-original` when original is missing on disk and re-checks `assertStillSameContent` on `remove` | `0` ok, `64` bad args/path/action, `78` unconfigured/locked/hold/paused/resyncStop/rekey-elsewhere/blocked, `1` daemon.lock held / sync unclean / not an open conflict / missing original / drift / error |
 | `history` | Lock-free walk of the whole version chain across renames (`HistoryWalk`, `plugin/sync/history-fetch.ts`); decrypts each row's metadata for size and the historical path, best-effort `deviceNameMap`; prints headerless TSV `seq<TAB>iso_utc<TAB>device<TAB>bytes<TAB>kind<TAB>path`, newest first, `kind` in `save \| deleted \| restored`; tabs/newlines in device/path become spaces | `0` ok, `64` bad args/path, `78` unconfigured/locked, `1` no history / network error |
 | `show` | Lock-free: resolves `seq` in the file's full walk, rejects tombstones, writes the exact reconstructed bytes (`reconstructVersion`) through `CliIo.stdoutBytes` (binary-safe, markdown and binaries alike). No built-in diff: compare with `diff -u <(geode show p <old>) <(geode show p <head>)` | `0` ok, `64` bad args/path/seq, `78` unconfigured/locked, `1` not found / tombstone / error |
 | `restore` | Takes `daemon.lock` (`withHost` + `prepareSyncHost`), waits for `onReconcilerStarted` (bounded 120 s), then `SyncManager.restoreVersion(record, path)` (`plugin/sync/sync-manager.ts`): follows renames to the current name, commits the current disk content first, writes the restored bytes, and confirms the state row's hash after the commit ack. Prints `Restored seq <seq> of <path>` or `Unchanged: seq <seq> of <path> is already the current content`; `RestoreBusy`/`RestorePaused`/`RestoreUnsynced` map to clear text (`restoreFailureText`) | `0` ok/unchanged, `64` bad args/path/seq, `78` unconfigured/locked/hold/paused/rekey-elsewhere/blocked, `1` daemon running / rekey-in-progress / not found / tombstone / `RestoreBusy`/`RestoreUnsynced` / session-start timeout |
@@ -158,7 +160,7 @@ Secrets never go on argv: `--passphrase` and `--admin-token` fail with exit `64`
   action needed (`EX_CONFIG`: unconfigured, locked without secret, mass-delete hold, remote re-key,
   blocked version, `resyncStop`, or `pauseAt > 0`).
 - **Daemon-lock policy:** all state-mutating commands (`join`, `create`, `unlock`, `leave`, `sync`,
-  `pause`, `resume`, `resync`, `holds resolve`, `restore`, `trash retention <days>`, `devices rename`,
+  `pause`, `resume`, `resync`, `holds resolve`, `conflicts resolve`, `restore`, `trash retention <days>`, `devices rename`,
   `vault rename`, `server`, `lock`, `config set`, `config include`, `config exclude`)
   acquire
   `daemon.lock` via `withHost` (`cli/runtime.ts`); if
@@ -172,6 +174,11 @@ Secrets never go on argv: `--passphrase` and `--admin-token` fail with exit `64`
   stale verifier (re-keyed elsewhere) exits `78`. A trashed file is its name's head generation, so
   `history <path>` and `show <path> <seq>` read a trashed path like any other: that is how
   `geode trash` previews content (there is no `trash show`).
+- **Conflict discovery & tracking lag:** `geode conflicts` reads tracked non-deleted rows from
+  `local-files.json` (matching `geode status`) and never walks `--twin`. A conflict surfaced locally
+  during `sync --watch` becomes tracked after the ~2 s watcher window plus the 2 s `StateDB` persist
+  throttle; a conflict surfaced during one-shot `geode sync` is committed in the same pass via one
+  follow-up `reconcileNow()`.
 - **`seq` identity:** `history`/`show`/`restore` name a version by its vault-wide monotonic `seq`
   (the same counter the sync cursor uses), stable across renames; the per-path `version` number
   repeats across renames and is never exposed.
@@ -235,6 +242,6 @@ Tests: `test/unit/cli/disk-vault.test.ts`, `test/unit/cli/headless-host.test.ts`
 `test/unit/cli/watcher-doorbell.test.ts`, `test/unit/cli/cli-args.test.ts`,
 `test/unit/cli/cli-commands.test.ts`, `test/unit/cli/cli-history.test.ts`,
 `test/unit/cli/cli-trash.test.ts`, `test/unit/cli/cli-devices.test.ts`,
-`test/unit/cli/cli-config.test.ts`, `test/unit/cli/cli-export.test.ts`,
+`test/unit/cli/cli-conflicts.test.ts`, `test/unit/cli/cli-config.test.ts`, `test/unit/cli/cli-export.test.ts`,
 `test/unit/cli/cli-vault.test.ts`, and
 `test/e2e/scenarios/twin-*.twin.spec.ts`.

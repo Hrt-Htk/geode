@@ -43,7 +43,7 @@ export function createSettler<T = number>(): {
   };
 }
 
-const normDir = (dir: string) => dir.replace(/\/+$/, "") || "/";
+export const normDir = (dir: string) => dir.replace(/\/+$/, "") || "/";
 
 export const sanitize = (s: string) => s.replace(/[\t\r\n]/g, " ");
 

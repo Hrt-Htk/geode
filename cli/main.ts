@@ -6,6 +6,7 @@ import { setDebugEnabled } from "../core/log.ts";
 import { subscribeLog } from "../plugin/plumbing/log.ts";
 import { type CliCommand, type CliIo, type HoldsResolveMode, runCliCommand } from "./commands.ts";
 import { parseConfigCommand } from "./config-commands.ts";
+import { parseConflictsResolve } from "./conflicts-commands.ts";
 import { parseDevicesCommand } from "./device-commands.ts";
 import { parseExportCommand } from "./export-commands.ts";
 import { parseHistoryCommand } from "./history-commands.ts";
@@ -32,6 +33,8 @@ Commands:
   logs            Export recent persisted logs without taking daemon.lock
   holds           List active mass-delete hold
   holds resolve   Resolve a hold (--restore-all | --delete-all | --delete <path>)
+  conflicts       List open conflicts as TSV (lock-free)
+  conflicts resolve  Resolve one conflict (<conflict-path> <keep-original|keep-conflict|keep-both|remove>)
   history         List a file's versions across renames as TSV
   show            Print a past version's exact bytes to stdout
   restore         Restore a past version as a new head version
@@ -103,6 +106,8 @@ const ALLOWED_FLAGS: Record<CliCommand["kind"], Set<string>> = {
     "delete",
   ]),
   export: new Set([...GLOBAL_FLAGS, "passphrase-file"]),
+  conflicts: new Set(GLOBAL_FLAGS),
+  "conflicts-resolve": new Set([...GLOBAL_FLAGS, "passphrase-file"]),
   history: new Set([...GLOBAL_FLAGS, "passphrase-file"]),
   show: new Set([...GLOBAL_FLAGS, "passphrase-file"]),
   restore: new Set([...GLOBAL_FLAGS, "passphrase-file"]),
@@ -142,6 +147,7 @@ const ALLOWED_FLAGS: Record<CliCommand["kind"], Set<string>> = {
 /** Positional arguments per command: the rest of the argv before the flags. */
 const POSITIONALS: Partial<Record<CliCommand["kind"], string[]>> = {
   export: ["<target>"],
+  "conflicts-resolve": ["<conflict-path>", "<action>"],
   history: ["<path>"],
   show: ["<path>", "<seq>"],
   restore: ["<path>", "<seq>"],
@@ -213,6 +219,7 @@ const SUBCOMMANDS: Record<string, Set<string>> = {
   trash: new Set(["restore", "purge", "retention"]),
   devices: new Set(["rename", "revoke"]),
   config: new Set(["get", "set", "include", "exclude"]),
+  conflicts: new Set(["resolve"]),
 };
 
 function resolveCommandKind(pos: string[]): { kind: CliCommand["kind"]; rest: string[] } | null {
@@ -282,6 +289,7 @@ const PARSERS: Partial<Record<CliCommand["kind"], ArgsParser>> = {
   "config-include": parseConfigCommand as ArgsParser,
   "config-exclude": parseConfigCommand as ArgsParser,
   export: parseExportCommand,
+  "conflicts-resolve": (_kind, rest, parsed, base) => parseConflictsResolve(rest, parsed, base),
   history: parseHistoryCommand as ArgsParser,
   show: parseHistoryCommand as ArgsParser,
   restore: parseHistoryCommand as ArgsParser,
@@ -291,6 +299,8 @@ const PARSERS: Partial<Record<CliCommand["kind"], ArgsParser>> = {
   server: parseVaultCommand as ArgsParser,
   lock: parseVaultCommand as ArgsParser,
 };
+
+type SimpleKind = "leave" | "pause" | "status" | "activity" | "logs" | "holds" | "conflicts";
 
 function buildCommand(
   kind: CliCommand["kind"],
@@ -364,8 +374,7 @@ function buildCommand(
       },
     };
   }
-  const simpleKind = kind as "leave" | "pause" | "status" | "activity" | "logs" | "holds";
-  return { ok: true, help: false, command: { kind: simpleKind, ...base } };
+  return { ok: true, help: false, command: { kind: kind as SimpleKind, ...base } };
 }
 
 export function parseCliArgs(
@@ -465,7 +474,7 @@ async function main(): Promise<void> {
   } finally {
     unsub?.();
   }
-  if (cmd.kind === "status" || cmd.kind === "activity") Deno.exit();
+  if (cmd.kind === "status" || cmd.kind === "activity" || cmd.kind === "conflicts") Deno.exit();
 }
 
 if (import.meta.main) {
