@@ -1,10 +1,9 @@
 // #145: sync and holds-resolve CLI command drivers.
 
 import { formatError, log, subscribeLog } from "../plugin/plumbing/log.ts";
-import { isConfigured, type PluginSettings } from "../plugin/plumbing/settings-types.ts";
 import { MASS_DELETE_NEEDS_RESUME } from "../plugin/sync/mass-delete-hold.ts";
 import type { HeadlessHost, HeadlessHostEvents } from "./host.ts";
-import { type BaseCmd, type CliIo, unlockHeadless, withHost } from "./runtime.ts";
+import { type BaseCmd, type CliIo, prepareSyncHost, withHost } from "./runtime.ts";
 import { createWatcher } from "./watcher.ts";
 
 const DEFAULT_TIMEOUT_SEC = 120;
@@ -34,42 +33,6 @@ export function createSettler<T = number>(): {
       done(value);
     },
   };
-}
-
-function preStartStopReason(settings: PluginSettings, checkHold: boolean): string | null {
-  if (!isConfigured(settings)) return "vault is not configured; run geode join first";
-  if (checkHold && settings.massDeleteHold) return "mass-delete hold is active; run geode holds";
-  if (settings.resyncStop !== "") {
-    return `sync stopped by resync (${settings.resyncStop}); run geode resync`;
-  }
-  if (settings.pauseAt > 0) return "sync is paused; run geode resume";
-  return null;
-}
-
-async function prepareSyncHost(
-  host: HeadlessHost,
-  passphraseFile: string | undefined,
-  checkHold: boolean,
-  io: CliIo,
-): Promise<number | null> {
-  const blocked = preStartStopReason(host.pluginSettings, checkHold);
-  if (blocked) {
-    io.stderr(`${blocked}\n`);
-    return 78;
-  }
-  const unlock = await unlockHeadless(host, passphraseFile, io.promptSecret);
-  if (!unlock.unlocked) {
-    io.stderr(`${unlock.reason ?? "vault is locked"}\n`);
-    return 78;
-  }
-  if (
-    host.rekeyElsewhere ||
-    (checkHold && host.pluginSettings.massDeleteHold) ||
-    host.transport?.isBlocked()
-  ) {
-    return 78;
-  }
-  return null;
 }
 
 function subscribeFailureLogs(io: CliIo, onFail: () => void): () => void {

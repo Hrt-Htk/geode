@@ -65,6 +65,9 @@ export function readOptionalTextSync(path: string): string | null {
   }
 }
 
+export const readSecretFile = async (p: string) =>
+  (await Deno.readTextFile(p)).replace(/\r?\n$/, "");
+
 export function loadSettings(path: string): PluginSettings {
   const raw = readOptionalTextSync(path);
   if (raw === null) return { ...DEFAULT_SETTINGS };
@@ -282,7 +285,7 @@ export class HeadlessHost implements SyncSessionHost, VaultLockHost {
   async unlock(passphrasePath?: string): Promise<boolean> {
     if (await tryCachedKeys(this)) return true;
     if (!passphrasePath) return false;
-    const passphrase = (await Deno.readTextFile(passphrasePath)).replace(/\r?\n$/, "");
+    const passphrase = await readSecretFile(passphrasePath);
     try {
       await unlockVault(this, passphrase);
     } catch (error) {
