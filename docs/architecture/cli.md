@@ -116,6 +116,9 @@ Secrets never go on argv: `--passphrase` and `--admin-token` fail with exit `64`
 `--passphrase-file`, `--admin-token-file`, `GEODE_ADMIN_TOKEN` (admin token only), or TTY
 `promptSecret`.
 
+New commands: put the family's parser and runner in `cli/<family>-commands.ts` and register them in
+`PARSERS` (`cli/main.ts`) and `RUNNERS` (`cli/commands.ts`). Never add branches to `buildCommand`.
+
 | Command | Behavior & reused engine calls | Exit codes |
 | --- | --- | --- |
 | `join` | `joinWithAdminFlow` (`plugin/sync/flows.ts`), sets `unlockTimeoutHours = 876_000`, persists key cache (`plugin/plumbing/key-cache.ts`) | `0` ok, `64` bad args, `1` error / wrong vault |
