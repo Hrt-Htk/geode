@@ -33,6 +33,8 @@ Working rules:
 - Prefer narrow, correct changes over broad rewrites.
 - **Never sleep-poll for the phone or a test run**: phone/hybrid runs queue themselves; launch them (in the
   background if there's other work), do the remaining work, then wait once on the process and read its log.
+- Finish CI and any check you started inside your turn; end the turn with the result, never with
+  "waiting": Paseo reports you finished as soon as your turn ends, and nothing wakes you.
 - Never `pgrep -f`/`pkill -f` a pattern that appears in your own command line: bracket one character
   (`[p]laywright`) or use the pid, because the shell matches itself and waits forever or kills itself.
 - A failing test means fix the product or report the bug. Never loosen, skip, restructure or ignore-list
