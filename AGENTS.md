@@ -101,6 +101,8 @@ straight to `main`: no branch, issue, or PR.
 **Runtime rules**
 
 - **No em or en dash in a tracked file**: a plain hyphen, or rewrite the sentence. `scripts/check-dashes.ts` fails the `standards` task on U+2014 or U+2013 anywhere but the vendored `.claude/skills/obsidian/` tree.
+- **UI copy**: one line, plain words, no dashes.
+- **Join**: a device always joins with the admin token. No pairing codes.
 - **No `console.log` outside `*/log.ts`**: use the structured logger (enforced by `no-console`).
 - **Tests are linted and name-checked**: `deno task standards` lints `test/` (test-only exemptions: `no-console`, `no-explicit-any`) and enforces `test/README.md`'s naming rule: kebab-case, no issue numbers, `gateN-` only for `docs/testing/step-gates.md` evidence.
 - **Type-check before tests**: after any `server/`/`core/` edit, `deno check server/main.ts core/*.ts`. Plugin's type gate is `tsc -p tsconfig.plugin.json` inside `deno task standards` (`build:plugin` doesn't type-check).
