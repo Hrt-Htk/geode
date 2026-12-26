@@ -49,13 +49,13 @@ test("status icon is visible beside the native header buttons", async () => {
       deviceToken: device.token,
       salt: server.salt,
     },
+    nativeInterface: true,
   });
 
   try {
     await obsidian.eval(`await app.plugins.plugins.geode.unlockVault("native-header-passphrase")`);
     await waitForStatusBar(obsidian.win, "Geode: synced", 60_000);
     await dismissModals(obsidian);
-    await setNativeInterface(obsidian, true);
 
     await obsidian.eval(`(async () => {
       const file = await app.vault.create("Weekly planning notes.md", "- [ ] Build the raised bed");
@@ -73,7 +73,10 @@ test("status icon is visible beside the native header buttons", async () => {
     await obsidian.screenshot(shotPath("native-on.png"));
 
     await setNativeInterface(obsidian, false);
-    expect(await readIcon(obsidian)).toMatchObject({ visible: true, ok: true });
+    await expect.poll(async () => await readIcon(obsidian)).toMatchObject({
+      visible: true,
+      ok: true,
+    });
     await obsidian.screenshot(shotPath("native-off.png"));
 
     await setNativeInterface(obsidian, true);
@@ -82,7 +85,6 @@ test("status icon is visible beside the native header buttons", async () => {
     expect(await readIcon(obsidian)).toMatchObject({ visible: true, ok: false });
     await obsidian.screenshot(shotPath("native-offline.png"));
   } finally {
-    await setNativeInterface(obsidian, true).catch(() => {});
     await obsidian.close();
     await server.stop().catch(() => {});
   }

@@ -32,6 +32,8 @@ export interface PhoneObsidianOptions {
   adbPath?: string;
   cdpPort?: number;
   geodeSettings?: Partial<GeodeSettings>;
+  /** Obsidian 1.16+ Native interface (on by default for users). Off in specs unless asked for. */
+  nativeInterface?: boolean;
 }
 
 function adb(adbPath: string, serial: string | undefined, args: string[]): string {
@@ -199,7 +201,7 @@ export async function connectPhone(opts: PhoneObsidianOptions = {}): Promise<Pho
     while (Date.now() - startedAt < 45_000) {
       try {
         findObsidianWebViewSocket(adbPath, opts.serial);
-        return await connectPhone({});
+        return await connectPhone({ nativeInterface: opts.nativeInterface });
       } catch {
         await new Promise((r) => setTimeout(r, 1_000));
       }
@@ -231,6 +233,28 @@ export async function connectPhone(opts: PhoneObsidianOptions = {}): Promise<Pho
       const blockFn = new AsyncFunction("app", source);
       return await blockFn(app);
     }, jsExpr);
+
+  // Obsidian 1.16 draws menus natively and renders Settings in its own document, out of reach of
+  // these page-driven specs: they run with Native interface off. A switch needs an app reload.
+  const native = opts.nativeInterface ?? false;
+  const switched = await evaluate<boolean>(`(async () => {
+    if (app.vault.getConfig("mobileNativeInterface") === ${native}) return false;
+    app.vault.setConfig("mobileNativeInterface", ${native});
+    const file = app.vault.configDir + "/app.json";
+    for (let i = 0; i < 50; i++) {
+      if (JSON.parse(await app.vault.adapter.read(file)).mobileNativeInterface === ${native}) return true;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    throw new Error("mobileNativeInterface was not saved");
+  })()`);
+  if (switched) {
+    await win.reload();
+    await win.waitForFunction(
+      () => Boolean((window as any).app?.plugins?.plugins?.geode),
+      undefined,
+      { timeout: 60_000 },
+    );
+  }
 
   if (opts.geodeSettings) {
     // Plugin readiness is already guaranteed by the page-selection loop above.
