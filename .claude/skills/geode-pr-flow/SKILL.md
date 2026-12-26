@@ -24,6 +24,10 @@ base branch.
 ## Pre-flight (before any source edit: CLAUDE.md)
 1. `git status` clean. 2. branch matches `type/issueN-description`. 3. an open issue covers it.
 
+New issue (only when the user asks): `gh issue create --project "Geode Plan" --label <label> ...`; a bare
+`gh issue create` skips the board. Check with `gh issue view <N> --json projectItems`. Nest epic
+sub-issues natively: `gh issue edit <epic> --add-sub-issue <N>`.
+
 ## Ship checklist
 1. **Local gates**: `deno task ci` green; the Done-table gates for the change class (benchmark vault /
    hybrid phone E2E / screenshots) with evidence captured; review pass done (skill `geode-review-loop`).
@@ -49,6 +53,8 @@ base branch.
    (`deno task standards`), Gate evidence. All must be green. Editing the PR body starts a new CI run
    and cancels the old one: rerun the NEW run (`gh run rerun <new> --failed`, plus `--job <gate>` so
    Gate evidence reads the new body).
+   Transient failure (empty `runner_name`, cancelled while queued, "Service Unavailable"): rerun, not a
+   code bug (`gh api repos/OWNER/REPO/actions/runs/<id>/jobs`).
 4. **Ready → merge by hand**: once nothing is owed, `gh pr ready N`. CI re-runs on
    `ready_for_review`. Ready does not merge itself. **Merge N** (on the maintainer's go only):
    1. `gh pr view N --json isDraft,mergeable`: not a draft, `MERGEABLE`. `gh pr checks N`: every
