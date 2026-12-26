@@ -707,7 +707,10 @@ release's notes plus a link to GitHub releases; with no bundled notes, a short l
 
 **Status bar** (`statusbar.ts`, `statusbar-icon.ts`): a single icon whose color and tooltip encode the
 state: synced with last-sync age, syncing progress, pending count, offline with the retry delay, locked,
-conflicts. Clicking it opens the status menu (`status-menu.ts`).
+conflicts. Clicking it opens the status menu (`status-menu.ts`). On phones the button sits in the note
+header's `.view-actions`. Obsidian 1.16's Native interface hides that container and draws native buttons,
+which carry no color or spin, so on Android `styles.css` makes the Geode button visible again, left of
+the native ones (`--native-header-actions-width`). iPhone is not covered.
 
 **Resync surfaces** (`ui/resync-status.ts` for the state and every string, `ui/resync-run.ts` for the
 notice and the two entry points that wrap `plumbing/sync-control.ts` with `ResyncProgress`): a resync owns the status while it runs, whichever way it

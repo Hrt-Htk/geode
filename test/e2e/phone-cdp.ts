@@ -69,15 +69,18 @@ type CdpResponse = {
   error?: { message: string };
 };
 
+type CdpTarget = { type: string; url: string; id: string };
+
+/** The page that holds `app`. Obsidian 1.16 lists each sidebar as its own `about:blank` page. */
+export function pickObsidianPage(targets: CdpTarget[]): CdpTarget | undefined {
+  return targets.find((t) => t.type === "page" && t.url.startsWith("http://localhost"));
+}
+
 export async function cdpEval(port: number, expr: string): Promise<string> {
-  const targets = (await (await fetch(`http://localhost:${port}/json/list`)).json()) as {
-    type: string;
-    url: string;
-    id: string;
-  }[];
   // In /json/list the page target's `id` field appears BEFORE `type`, so a naive
   // `grep -A2 '"type":"page"'` misses it: parse the JSON instead.
-  const page = targets.find((t) => t.type === "page" && t.url && !t.url.startsWith("devtools"));
+  const targets = await (await fetch(`http://localhost:${port}/json/list`)).json() as CdpTarget[];
+  const page = pickObsidianPage(targets);
   if (!page) throw new Error("no page target found on port " + port);
 
   const ws = new WebSocket(`ws://localhost:${port}/devtools/page/${page.id}`);
