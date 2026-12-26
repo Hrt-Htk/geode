@@ -140,8 +140,10 @@ test("gate9 conflicts modal lists conflict files, reviews and opens them", async
       return true;
     `);
     await obsidian.eval(
-      `document.querySelector('.geode-conflicts-modal .modal-close-button')?.click(); return true;`,
+      `document.querySelector('[data-testid="geode-conflicts-done"]')?.click(); return true;`,
     );
+    // Detached, not just hidden: the close animation must finish before the reopen.
+    await expect(list).toHaveCount(0);
     await obsidian.eval(`app.plugins.plugins.geode.openConflictsModal(); return true;`);
     await expect(obsidian.win.locator("[data-testid=geode-conflicts-empty]")).toBeVisible({
       timeout: 15_000,
