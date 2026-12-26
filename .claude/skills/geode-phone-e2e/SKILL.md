@@ -185,18 +185,25 @@ xvfb-run -a node node_modules/@playwright/test/cli.js test \
   --config=test/e2e/playwright.config.ts --project=twin
 ```
 
-## Expected green baseline (Obsidian mobile 1.13.4)
+## Expected green baseline (Obsidian mobile 1.16.2)
 
-Phone **63 active pass + 3 skip** of 66 tests in 58 files (skips: gate6-export-vault and
-gate7-brat-shape-smoke are desktop-only, bench457 needs `GEODE_BENCH=1`). Hybrid **51/51 pass** both
-directions, 51 tests in 28 files. Count them with `--list`, never from the log's last line alone:
-`--project=phone --list` prints `Total: 66 tests in 58 files`, `--project=hybrid --list`
-`Total: 51 tests in 28 files`.
+Phone **74 active pass + 4 skip** of 78 tests in 68 files (skips: gate6-export-vault and
+gate7-brat-shape-smoke are desktop-only, bench457 needs `GEODE_BENCH=1`, file-history-tablet needs
+`GEODE_TABLET=1`). Hybrid **54/54 pass** both
+directions, 54 tests in 31 files. Count them with `--list`, never from the log's last line alone:
+`--project=phone --list` prints `Total: 78 tests in 68 files`, `--project=hybrid --list`
+`Total: 54 tests in 31 files`.
 
-> Obsidian mobile 1.13.4 runs persistent navbar/drawer CSS animations that hang `page.screenshot()`
-> and Playwright actionability, and Escape stopped closing modals. All phone specs route UI through
-> `test/e2e/helpers/mobile-ui.ts` (`evalClick`/`evalSetValue`/`dismissModals`) + adb `obsidian.screenshot()`.
-> `dismissModals` closes ALL `.modal-container`s: never call it while a settings tab must stay open.
+> **Native interface (1.16+) is on for users and off in specs.** On, Android draws the menus and
+> Settings renders in its own document, where page-driven specs cannot reach it. `connectPhone` turns it
+> off and reloads the app; pass `nativeInterface: true` to cover it on, as
+> `native-interface.phone.spec.ts` does (native taps through `uiautomator dump --windows`).
+
+> Navbar/drawer CSS animations hang `page.screenshot()` and Playwright actionability, and Escape does
+> not close modals. All phone specs route UI through `test/e2e/helpers/mobile-ui.ts`
+> (`evalClick`/`evalSetValue`/`dismissModals`) + adb `obsidian.screenshot()`. `dismissModals` closes ALL
+> `.modal-container`s: never call it while a settings tab must stay open. Before reopening a modal, wait
+> until the old one is detached.
 
 > **Any deviation from this baseline is a real regression.** Specs that wait for settle (not for a
 > fixed delay) are the reason the count holds.
