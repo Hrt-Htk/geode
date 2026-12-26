@@ -235,6 +235,31 @@
   height: 18px;
 }
 
+/* Obsidian 1.16 Native interface hides .view-actions and draws native buttons over a see-through
+   header: show ours again, left of them. Android only: the iPhone header is untested. */
+.has-native-chrome.is-phone.is-android .view-actions .geode-mobile-status {
+  visibility: visible;
+  position: absolute;
+  top: 0;
+  inset-inline-end: var(--native-header-actions-width, 0px);
+  width: 48px;
+  height: 100%;
+  padding: 0;
+}
+
+.has-native-chrome.is-phone.is-android .geode-mobile-status > span {
+  display: flex;
+}
+
+.has-native-chrome.is-phone.is-android .geode-mobile-status svg {
+  width: 24px;
+  height: 24px;
+}
+
+body.has-native-chrome.is-phone.is-android .view-header .view-header-title-container {
+  padding-inline-end: calc(var(--native-header-actions-width, 0px) + 48px);
+}
+
 /* Mobile status color overrides: compound selectors beat .clickable-icon specificity. */
 .geode-mobile-status.geode-statusbar-ok { color: var(--text-success); }
 .geode-mobile-status.geode-statusbar-ok svg { color: currentColor; }
